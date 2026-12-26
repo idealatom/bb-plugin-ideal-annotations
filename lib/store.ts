@@ -4,17 +4,20 @@ import {
   experimental_showErrorToast as showErrorToast,
   useRealtime,
   useRpc,
+  useSdk,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../contract";
 import { attach, detach, isAttached } from "./draft";
 import { COMMENT_COLOR, type QuickReply } from "./replies";
-import { hasComment, MAX_QUOTE, type Annotation, type Source } from "./schema";
+import { hasComment, MAX_QUOTE, SIDE_CHAT, type Annotation, type Source } from "./schema";
 import type { Context, Mark, Passage } from "./types";
 
 const known = new Map<string, Annotation>();
 /** Null until loaded. */
 let quickReplies: QuickReply[] | null = null;
+/** Whether bb's Side chat plugin is there to be asked. */
+let sideChat = false;
 const listeners = new Set<() => void>();
 let version = 0;
 
@@ -68,8 +71,34 @@ function useLoadReplies() {
   }, [rpc]);
 }
 
-/** Loads the quick replies, and follows edits made in other windows. */
+/** Finds out whether Side chat runs, and follows the user turning it on and off. */
+function useSideChatPlugin() {
+  const sdk = useSdk();
+  useEffect(() => {
+    const load = () =>
+      sdk.plugins.list().then(
+        ({ plugins }) => {
+          sideChat = plugins.some(({ id, status }) => id === SIDE_CHAT && status === "running");
+          changed();
+        },
+        (error: unknown) => showErrorToast({ error, fallbackMessage: "Could not check for the Side chat plugin" }),
+      );
+    void load();
+    return sdk.subscribe({
+      event: "system:changed",
+      callback: ({ changes }) => {
+        if (changes.includes("plugins-changed")) void load();
+      },
+    });
+  }, [sdk]);
+}
+
+export const sideChatRuns = () => sideChat;
+export const useSideChatRuns = () => useSyncExternalStore(subscribe, sideChatRuns);
+
+/** Loads what every window needs, and follows edits made in other windows. */
 export function useSync() {
+  useSideChatPlugin();
   const rpc = useRpc<typeof rpcContract>();
   const loadReplies = useLoadReplies();
   useEffect(loadReplies, [loadReplies]);

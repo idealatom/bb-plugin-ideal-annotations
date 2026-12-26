@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { registerSurface, regionFor, regionOf, rootsOf, storedRegion, surfaceOf, type Surface } from "../lib/app-host";
+import type { Surface } from "../lib/app-host";
 import { PAGE_REGION } from "../lib/page";
 
+// jsdom has no constructable sheets, and lib/pills.ts makes one when it loads.
+vi.hoisted(() => (globalThis.CSSStyleSheet.prototype.replaceSync = () => {}));
+const { registerSurface, regionFor, regionOf, rootsOf, storedRegion, surfaceOf } = await import("../lib/app-host");
 vi.stubGlobal("CSS", { escape: (text: string) => text });
 
 const cleanup: (() => void)[] = [];

@@ -23,7 +23,7 @@ import {
 } from "@/lib/page";
 import { MAX_IMAGES, MAX_QUOTE, pageMessageSchema, type PageRequest } from "@/lib/schema";
 import { threadOf, useSideChat } from "@/lib/side-chat";
-import { annotationFor, markOf, showTooLong, useAnnotations, useChange, useQuickReplies } from "@/lib/store";
+import { annotationFor, markOf, showTooLong, useAnnotations, useChange, useQuickReplies, useSideChatRuns } from "@/lib/store";
 import type { ShownImage } from "@/lib/types";
 import { PathIcon } from "./PathIcon";
 
@@ -68,6 +68,7 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
   const panel = useAppPanel();
   const askSideChat = useSideChat();
   const thread = threadOf(composer);
+  const canAsk = useSideChatRuns() && thread !== null;
   const replies = useQuickReplies();
   const change = useChange();
   const images = useImages();
@@ -135,8 +136,8 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
   );
 
   const update = useMemo(
-    () => updateExpression({ theme, replies: (replies ?? []).map(buttonOf), marks, sideChat: thread !== null }),
-    [theme, replies, marks, thread],
+    () => updateExpression({ theme, replies: (replies ?? []).map(buttonOf), marks, sideChat: canAsk }),
+    [theme, replies, marks, canAsk],
   );
   const wanted = useRef(update);
   wanted.current = update;

@@ -7,9 +7,10 @@ import { fakeComposer, useIn } from "./sdk";
 vi.hoisted(() => (globalThis.CSSStyleSheet.prototype.replaceSync = () => {}));
 const rpc = vi.hoisted(() => ({ call: null as unknown as ReturnType<typeof vi.fn> }));
 const showErrorToast = vi.hoisted(() => vi.fn());
-vi.mock("@get-bb/plugin-sdk/app", () => ({ experimental_showErrorToast: showErrorToast, useRpc: () => rpc, useRealtime() {} }));
+const sdk = vi.hoisted(() => ({ plugins: { list: vi.fn() }, subscribe: vi.fn() }));
+vi.mock("@get-bb/plugin-sdk/app", () => ({ experimental_showErrorToast: showErrorToast, useRpc: () => rpc, useSdk: () => sdk, useRealtime() {} }));
 const { attachedIds, detach } = await import("../lib/draft");
-const { useChange } = await import("../lib/store");
+const { sideChatRuns, useChange, useSync } = await import("../lib/store");
 
 const annotation = (id: string, url = "https://a.dev/"): Annotation => ({
   id, quote: "Buy", occurrence: 0, region: "page", source: { kind: "page", url, title: "Shop" },
@@ -59,4 +60,23 @@ it("takes a second press on a passage for the first one, but not the same words 
   const pressed = [annotation("1"), annotation("2"), annotation("3", "https://b.dev/")].map((each) => change.save(composer, each));
   expect(await Promise.all(pressed)).toEqual([true, false, true]);
   expect(attachedIds(composer)).toEqual(["1", "3"]);
+});
+
+it("offers a side chat only while bb's Side chat plugin runs", async () => {
+  rpc.call.mockResolvedValue({ replies: [] });
+  const status = (status: string) => sdk.plugins.list.mockResolvedValue({ plugins: [{ id: "notes", status: "running" }, { id: "side-chat", status }] });
+  status("disabled");
+  useIn(useSync);
+  await vi.waitFor(() => expect(sdk.plugins.list).toHaveBeenCalledTimes(1));
+  expect(sideChatRuns()).toBe(false);
+  const { event, callback } = sdk.subscribe.mock.calls[0]![0];
+  expect(event).toBe("system:changed");
+  status("running");
+  callback({ changes: ["config-changed"] });
+  expect(sdk.plugins.list).toHaveBeenCalledTimes(1);
+  callback({ changes: ["plugins-changed"] });
+  await vi.waitFor(() => expect(sideChatRuns()).toBe(true));
+  status("disabled");
+  callback({ changes: ["plugins-changed"] });
+  await vi.waitFor(() => expect(sideChatRuns()).toBe(false));
 });

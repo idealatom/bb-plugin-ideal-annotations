@@ -4,6 +4,8 @@ import { colorSchema, iconSchema } from "./replies";
 
 /** Id of the mention provider: the server registers it, and every pill names it. */
 export const MENTION_PROVIDER = "annotation";
+/** bb's own plugin, and the name of its one tab. */
+export const SIDE_CHAT = "side-chat";
 
 export const idSchema = z.string().regex(/^[\w-]{1,100}$/);
 

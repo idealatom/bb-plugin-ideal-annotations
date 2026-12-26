@@ -6,11 +6,9 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract } from "./contract";
 import { DEFAULT_REPLIES, repliesSchema } from "./lib/replies";
-import { annotationSchema, MENTION_PROVIDER, type Annotation, type Excerpt, type Source } from "./lib/schema";
+import { annotationSchema, MENTION_PROVIDER, SIDE_CHAT, type Annotation, type Excerpt, type Source } from "./lib/schema";
 
 const REPLIES = "quick-replies";
-/** bb's own plugin, and the name of its one tab. */
-const SIDE_CHAT = "side-chat";
 const key = (id: string) => `annotation:${id}`;
 
 function origin(source: Source): string {

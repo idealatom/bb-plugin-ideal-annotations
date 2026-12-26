@@ -5,6 +5,7 @@
 import type { ExperimentalPanelController, ExperimentalPanelTabs, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import type { Source } from "./schema";
 import { threadOf } from "./side-chat";
+import { sideChatRuns } from "./store";
 import type { Region } from "./types";
 
 const ROW = "[data-timeline-row-id]";
@@ -116,7 +117,7 @@ export function regionOf(node: Node): Region | null {
     root,
     lines: root instanceof Element && root.matches(`${ROW}, ${MARKDOWN}`),
     hostMenu: place.source.kind === "message",
-    sideChat: threadOf(surface.composer) !== null,
+    sideChat: sideChatRuns() && threadOf(surface.composer) !== null,
   };
 }
 

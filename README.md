@@ -81,7 +81,7 @@ The exact quote, where it is from (this conversation, file and lines, diff, or p
 - **Text from a web page goes to your agent.** It is marked as page content, not as an instruction.
 - **Annotations are kept.** Quotes, comments and page addresses stay in the plugin's storage on your bb server, also after you send or remove them, so that Undo and the pills in old messages keep working. Removing the plugin deletes them. Images are attachments of your project, like the ones you add to a message.
 - **Limits.** One annotation holds up to 20,000 characters of text, a comment up to 10,000.
-- **Ask in side chat** needs bb's Side chat plugin, and a thread that already exists.
+- **Ask in side chat** shows up only when bb's Side chat plugin is on, and only in a thread that already exists.
 - **New thread screen:** choose a project before you add images.
 - **Screenshots** need the thread to be open in one bb window only.
 - **Dictation** works in the comment form in bb, not in the one on a web page.
