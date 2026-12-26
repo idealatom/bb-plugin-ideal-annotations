@@ -121,6 +121,8 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
   const canSave = () => !saving && images.every(({ image }) => image) && (field.value.trim() !== "" || images.length > 0);
   function update() {
     submit.setAttribute("aria-disabled", String(!canSave()));
+    // What is typed while the comment is being saved would be lost.
+    field.readOnly = saving;
     place();
   }
   async function save() {
@@ -129,8 +131,8 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     saving = true;
     update();
     const saved = await current.onSave(field.value.trim(), images.map(({ image }) => image!));
-    saving = false;
     if (options !== current) return;
+    saving = false;
     if (saved) close();
     else update();
   }
@@ -142,6 +144,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     element.className = "image";
     const entry: (typeof images)[number] = { image: known, element };
     const drop = () => {
+      if (saving) return;
       images = images.filter((other) => other !== entry);
       element.remove();
       update();
@@ -170,7 +173,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     update();
   }
   function addFiles(files: Iterable<File>) {
-    const found = [...files].filter(({ type }) => type.startsWith("image/"));
+    const found = saving ? [] : [...files].filter(({ type }) => type.startsWith("image/"));
     for (const file of found) void addImage(() => upload(file));
     return found.length > 0;
   }
@@ -216,6 +219,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
   function close() {
     const closed = options;
     options = null;
+    saving = false;
     card.hidden = true;
     images = [];
     list.replaceChildren();

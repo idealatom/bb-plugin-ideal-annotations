@@ -47,7 +47,8 @@ function runInPage(
   const post = (target: Target, action: PageAction["action"]) => bb.postMessage(actionOn(target, action));
 
   const asked = new Map<number, { file: File | null; answer(answer: Answer): void }>();
-  let requests = 0;
+  // Not from zero: an answer for the page before this one must not fit a request of this one.
+  let requests = Date.now() * 1000;
   const send = (message: (request: number) => PageMessage, file: File | null = null) =>
     new Promise<Answer>((answer) => {
       asked.set(++requests, { file, answer });

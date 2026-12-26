@@ -44,6 +44,9 @@ function currentDraft(composer: PluginComposerApi): ComposerDraft {
   return current;
 }
 
+export const isAttached = (composer: PluginComposerApi, id: string) =>
+  currentDraft(composer).mentions.some((mention) => isAnnotation(mention) && mention.id === id);
+
 /** Adds the annotation's pill at the end of the draft, or updates the one already there. */
 export function attach(composer: PluginComposerApi, annotation: Annotation) {
   const label = pillLabel(annotation);

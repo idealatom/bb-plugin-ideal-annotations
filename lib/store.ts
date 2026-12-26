@@ -7,7 +7,7 @@ import {
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../contract";
-import { attach, detach } from "./draft";
+import { attach, detach, isAttached } from "./draft";
 import { COMMENT_COLOR, type QuickReply } from "./replies";
 import { hasComment, MAX_QUOTE, type Annotation, type Source } from "./schema";
 import type { Context, Mark, Passage } from "./types";
@@ -147,20 +147,24 @@ export function useChange() {
           detach(composer, annotation.id);
           return true;
         }
-        const passage = [composer.key, annotation.region, annotation.occurrence, annotation.quote].join("\n");
+        const { id, source, region, quote, occurrence } = annotation;
+        // A screenshot has no passage, only itself.
+        const passage = JSON.stringify([composer.key, source, region, quote || id, occurrence]);
         if (saving.has(passage)) return false;
         saving.add(passage);
+        const editing = isAttached(composer, id);
         try {
           await rpc.call("save", annotation);
+          put([annotation]);
+          // Not when the user has removed the pill in the meantime.
+          if (!editing || isAttached(composer, id)) attach(composer, annotation);
+          return true;
         } catch (error) {
           showErrorToast({ error, fallbackMessage: "Could not save the annotation" });
           return false;
         } finally {
           saving.delete(passage);
         }
-        put([annotation]);
-        attach(composer, annotation);
-        return true;
       },
       remove: (composer: PluginComposerApi, annotation: Annotation) => detach(composer, annotation.id),
     }),

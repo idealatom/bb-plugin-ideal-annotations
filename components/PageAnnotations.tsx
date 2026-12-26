@@ -99,14 +99,19 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
   useEffect(
     () =>
       page?.onMessage((data) => {
+        const answer = (value: ShownImage | boolean | null) => {
+          const { request } = data as { request?: number };
+          if (request !== undefined) void page.evaluate(answerExpression(request, value)).catch(() => {});
+        };
         const parsed = pageMessageSchema.safeParse(data);
-        if (!parsed.success) return showErrorToast({ error: parsed.error, fallbackMessage: "This page cannot be annotated" });
+        if (!parsed.success) {
+          showErrorToast({ error: parsed.error, fallbackMessage: "This page cannot be annotated" });
+          return answer(null);
+        }
         const message = parsed.data;
         const { composer, panel, askSideChat, thread, replies, change, imageFor } = latest.current;
         if ("picking" in message) return setPicking(false);
         if ("tooLong" in message) return showTooLong();
-        const { request } = message;
-        const answer = (value: ShownImage | boolean | null) => void page.evaluate(answerExpression(request!, value)).catch(() => {});
         if ("ask" in message) {
           imageFor(message).then(answer, (error: unknown) => {
             showErrorToast({ error, fallbackMessage: "Could not add the image" });

@@ -26,6 +26,8 @@ const NATIVE_LABEL = "Add to chat";
 
 type Editing = {
   annotation: Annotation;
+  /** It has a pill already, rather than being new. */
+  attached: boolean;
   composer: PluginComposerApi;
   anchor: () => DOMRect | null;
 };
@@ -57,8 +59,9 @@ export function AppAnnotations() {
   const [preview] = useAnnotations(hovered ? [hovered.id] : []);
   useSync();
 
-  const isAttached = ({ key }: PluginComposerApi, id: string) =>
-    composers.some((composer) => composer.key === key && attachedIds(composer).includes(id));
+  /** The composer a pill is in. The editor of a queued message has no marker of its own to find it by. */
+  const composerOf = (pill: Element, id: string) =>
+    [surfaceOf(pill)?.composer, ...composers].find((composer) => composer && attachedIds(composer).includes(id));
   const marks = useMemo(
     () =>
       composers.flatMap((composer) => {
@@ -80,7 +83,8 @@ export function AppAnnotations() {
       return [...range.getClientRects()].at(-1) ?? null;
     };
     annotator.current?.hold(target.range);
-    setEditing({ ...forTarget(target), anchor });
+    const { composer, annotation } = forTarget(target);
+    setEditing({ composer, annotation, attached: attachedIds(composer).includes(annotation.id), anchor });
   }
   function openSideChat(target: Target) {
     const { composer, panel } = surfaceOf(target.range.startContainer)!;
@@ -97,7 +101,7 @@ export function AppAnnotations() {
 
   // The annotator and the listeners live as long as the window; they reach
   // the current render through this.
-  const current = { replies, openCard, openSideChat, forTarget, change, focus, attached };
+  const current = { replies, openCard, openSideChat, forTarget, change, focus, attached, composerOf, editing };
   const latest = useRef(current);
   latest.current = current;
 
@@ -144,6 +148,7 @@ export function AppAnnotations() {
 
     const stop = new AbortController();
     // bb's own "Add to chat" over a selection opens the comment too, instead of pasting the quote.
+    let touched = false;
     const onNativeButton = (event: MouseEvent) => {
       const button = event.target instanceof Element ? event.target.closest("button") : null;
       if (button?.textContent?.trim() !== NATIVE_LABEL || !inSelectionMenu(button)) return;
@@ -158,8 +163,9 @@ export function AppAnnotations() {
     const onPillClick = (event: MouseEvent) => {
       const hit = pillId(event.target);
       const annotation = hit && latest.current.attached.find(({ id }) => id === hit.id);
-      const composer = hit?.pill.closest("[contenteditable='true']") && surfaceOf(hit.pill)?.composer;
-      if (!hit || !annotation || !composer) return;
+      if (!annotation || !hit.pill.closest("[contenteditable='true']")) return;
+      const composer = latest.current.composerOf(hit.pill, hit.id);
+      if (!composer) return;
       event.preventDefault();
       if (isOnCross(hit.pill, event)) {
         setHovered(null);
@@ -171,16 +177,25 @@ export function AppAnnotations() {
       // A quick reply has nothing to edit.
       if (!hasComment(annotation)) return;
       created.hold(range);
-      setEditing({ annotation, composer, anchor: () => hit.pill.getBoundingClientRect() });
+      setEditing({ annotation, attached: true, composer, anchor: () => hit.pill.getBoundingClientRect() });
     };
     const onPointerOver = (event: PointerEvent) => {
       const next = pillId(event.target);
       setHovered((current) => (current?.pill === next?.pill ? current : next));
     };
-    window.addEventListener("click", onNativeButton, { capture: true, signal: stop.signal });
-    // On touch bb acts when the finger is lifted, before there is a click.
-    const onTouchUp = (event: PointerEvent) => event.pointerType !== "mouse" && onNativeButton(event);
-    window.addEventListener("pointerup", onTouchUp, { capture: true, signal: stop.signal });
+    // On touch bb acts when the finger is lifted, and ignores the click that follows.
+    const onTouchUp = (event: PointerEvent) => {
+      if (event.pointerType === "mouse") return;
+      onNativeButton(event);
+      touched = event.defaultPrevented;
+    };
+    const onNativeClick = (event: MouseEvent) => {
+      if (touched) touched = false;
+      else onNativeButton(event);
+    };
+    window.addEventListener("click", onNativeClick, { capture: true, signal: stop.signal });
+    // On the document, after the annotator, which has to see that the finger is up.
+    document.addEventListener("pointerup", onTouchUp, { capture: true, signal: stop.signal });
     document.addEventListener("click", onPillClick, { signal: stop.signal });
     document.addEventListener("pointerover", onPointerOver, { passive: true, signal: stop.signal });
     return () => {
@@ -196,12 +211,19 @@ export function AppAnnotations() {
 
   useEffect(() => annotator.current?.setReplies((replies ?? []).map(buttonOf)), [replies]);
   useEffect(() => annotator.current?.setMarks(marks), [marks]);
+  /** The composers whose user knows that images could not be copied: every change of the draft tries again. */
+  const told = useRef(new Set<string>());
   useEffect(() => {
     for (const composer of composers) {
       const ids = attachedIds(composer);
-      images
-        .bring(composer, attached.filter(({ id }) => ids.includes(id)).flatMap(({ images }) => images))
-        .catch((error: unknown) => showErrorToast({ error, fallbackMessage: "Could not copy the images to this project" }));
+      const draft = `${composer.key} ${composer.scope.projectId}`;
+      images.bring(composer, attached.filter(({ id }) => ids.includes(id)).flatMap(({ images }) => images)).then(
+        () => told.current.delete(draft),
+        (error: unknown) => {
+          if (!told.current.has(draft)) showErrorToast({ error, fallbackMessage: "Could not copy the images to this project" });
+          told.current.add(draft);
+        },
+      );
     }
   }, [composers, attached, images]);
 
@@ -210,7 +232,7 @@ export function AppAnnotations() {
       {editing && (
         <CommentCard
           key={editing.annotation.id}
-          mode={isAttached(editing.composer, editing.annotation.id) ? "edit" : "create"}
+          mode={editing.attached ? "edit" : "create"}
           quote={editing.annotation.quote}
           initialBody={editing.annotation.comment}
           initialImages={editing.annotation.images}
@@ -219,7 +241,7 @@ export function AppAnnotations() {
           anchor={editing.anchor}
           onCancel={closeCard}
           onDelete={
-            isAttached(editing.composer, editing.annotation.id)
+            editing.attached
               ? () => {
                   change.remove(editing.composer, editing.annotation);
                   closeCard();
@@ -228,6 +250,8 @@ export function AppAnnotations() {
           }
           onSubmit={async (comment, images) => {
             if (!(await change.save(editing.composer, { ...editing.annotation, comment, images }))) return;
+            // The user can have closed it, and opened another one, in the meantime.
+            if (latest.current.editing !== editing) return;
             closeCard();
             focus(editing.composer);
           }}

@@ -26,10 +26,8 @@ function remember(key: string, url: Promise<string>) {
   void unused.then(URL.revokeObjectURL, () => {});
 }
 
-/** Copies of images in another project, by that project and their path. */
+/** Copies of images in another project, by that project and their path. One that failed is made again. */
 const copies = new Map<string, Promise<unknown>>();
-/** The copies whose failure the user has seen; every change of the draft tries them again. */
-const failed = new Set<string>();
 
 async function draw(bitmap: ImageBitmap, width: number, height: number, area?: Area) {
   const { x, y, width: from, height: tall } = area ?? { x: 0, y: 0, width: bitmap.width, height: bitmap.height };
@@ -62,21 +60,16 @@ function imagesOf(sdk: Sdk) {
     async bring({ scope }: PluginComposerApi, images: Image[]) {
       const { projectId } = scope;
       if (!projectId) return;
-      const copy = async (image: Image) => {
+      const copyOf = (image: Image) => {
         const key = keyOf({ ...image, projectId });
-        if (image.projectId === projectId || copies.has(key)) return;
-        const copying = sdk.projects.attachments.copy({ projectId, sourceProjectId: image.projectId, paths: [image.path] });
-        copies.set(key, copying);
-        try {
-          await copying;
-        } catch (error) {
-          copies.delete(key);
-          if (failed.has(key)) return;
-          failed.add(key);
-          throw error;
-        }
+        const known = copies.get(key);
+        if (known) return known;
+        const copy = sdk.projects.attachments.copy({ projectId, sourceProjectId: image.projectId, paths: [image.path] });
+        copies.set(key, copy);
+        copy.catch(() => copies.delete(key));
+        return copy;
       };
-      await Promise.all(images.map(copy));
+      await Promise.all(images.filter((image) => image.projectId !== projectId).map(copyOf));
     },
 
     /** An address to show the image from, in this window. */
@@ -118,7 +111,7 @@ function imagesOf(sdk: Sdk) {
 
 /**
  * The desktop window that has the tab: bb tells a tab's component its id, but not where it is. A thread that
- * is open in two windows has the same tab in both, each with a page of its own.
+ * is open in two windows has the same tab in both, each with a page of its own. So every window has to answer.
  */
 async function locate(sdk: Sdk, { threadId, tabId }: { threadId: string; tabId: string }) {
   const browsers = sdk.experimental_desktopBrowsers;
@@ -133,7 +126,7 @@ async function locate(sdk: Sdk, { threadId, tabId }: { threadId: string; tabId: 
     return windows.flat();
   };
   const machines = (await sdk.hosts.list()).filter(({ status }) => status === "connected");
-  const found = (await Promise.allSettled(machines.map(onMachine))).flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+  const found = (await Promise.all(machines.map(onMachine))).flat();
   if (found.length === 1) return found[0]!;
   throw new Error(
     found.length === 0

@@ -287,6 +287,18 @@ describe("the buttons", () => {
     expect(reads).not.toHaveBeenCalled();
   });
 
+  it("do not say what has been hidden since the pointer came to the line", () => {
+    render("<p id=a>Use Postgres <span>on Mars</span></p>");
+    const onReply = vi.fn();
+    annotator.dispose();
+    annotator = createAnnotator(host({ onReply }));
+    annotator.setReplies([{ name: "Agree", color: "green", icon: [] }]);
+    move("#a", 10, 10);
+    document.querySelector("span")!.hidden = true;
+    bar().querySelector("button")!.click();
+    expect(onReply.mock.calls[0]![0].passage.quote).toBe("Use Postgres");
+  });
+
   it("leave selected text to the host where it has a menu of its own", () => {
     document.body.innerHTML = "<p id=a>Use Postgres</p>";
     const region = { key: "doc", root: document.body, lines: true, sideChat: true };

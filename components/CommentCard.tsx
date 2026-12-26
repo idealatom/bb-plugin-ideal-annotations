@@ -124,7 +124,8 @@ export function CommentCard({
   screenshot: boolean;
   anchor: () => DOMRect | null;
   onUpload: (file: File) => Promise<Image>;
-  onSubmit: (body: string, images: Image[]) => void;
+  /** Settles when the comment is saved, which closes the card, or has failed to. */
+  onSubmit: (body: string, images: Image[]) => Promise<void>;
   onDelete?: () => void;
   onCancel: () => void;
 }) {
@@ -136,13 +137,15 @@ export function CommentCard({
   const [images, setImages] = useState(initialImages);
   const [uploading, setUploading] = useState(0);
   const [recording, setRecording] = useState(false);
+  /** What is changed while the comment is being saved would be lost. */
+  const [saving, setSaving] = useState(false);
   const { ref, style } = useAnchoredPosition(anchor, !sheet);
   const keyboardInset = useKeyboardInset(sheet);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dirty = body !== initialBody || images !== initialImages;
   const holdOpenRef = useRef(false);
-  holdOpenRef.current = dirty || recording || uploading > 0;
+  holdOpenRef.current = dirty || recording || saving || uploading > 0;
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
 
@@ -180,7 +183,7 @@ export function CommentCard({
 
   /** Uploads the images among the files; false when there are none. */
   const addFiles = (files: Iterable<File>) => {
-    const found = imagesIn(files);
+    const found = saving ? [] : imagesIn(files);
     for (const file of found.slice(0, MAX_IMAGES - images.length - uploading)) {
       setUploading((count) => count + 1);
       onUpload(file)
@@ -194,9 +197,11 @@ export function CommentCard({
   };
 
   const empty = body.trim() === "" && images.length === 0;
-  const canSubmit = !recording && uploading === 0 && !empty && (mode === "create" || dirty);
+  const canSubmit = !saving && !recording && uploading === 0 && !empty && (mode === "create" || dirty);
   const submit = () => {
-    if (canSubmit) onSubmit(body.trim(), images);
+    if (!canSubmit) return;
+    setSaving(true);
+    void onSubmit(body.trim(), images).finally(() => setSaving(false));
   };
 
   const sheetStyle: CSSProperties = {
@@ -246,7 +251,7 @@ export function CommentCard({
         images={images}
         loading={uploading}
         fixed={screenshot ? images[0] : undefined}
-        onRemove={(removed) => setImages((current) => current.filter((image) => image !== removed))}
+        onRemove={(removed) => !saving && setImages((current) => current.filter((image) => image !== removed))}
         className="px-3 pt-2.5"
       />
       <VoiceInputTextarea
@@ -254,6 +259,7 @@ export function CommentCard({
         aria-label="Comment"
         rows={sheet ? 2 : 1}
         maxLength={10000}
+        readOnly={saving}
         value={body}
         placeholder="Add a comment"
         // 16px on phones keeps iOS from zooming in when the field is focused.

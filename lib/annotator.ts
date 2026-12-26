@@ -555,7 +555,11 @@ export function createAnnotator(host: AnnotatorHost) {
   /** Runs a button for the current target, saying which annotation it already has. */
   function act(run: (target: Target) => void) {
     if (!target) return;
-    const acted = { ...target, id: markOf(target)?.id ?? null };
+    const id = markOf(target)?.id ?? null;
+    // Part of a hovered line can have been hidden since the pointer came to it.
+    const passage = id || selected ? target.passage : passageOf(target.range, target.region.root);
+    if (!passage) return hide();
+    const acted = { ...target, id, passage };
     if (selected) {
       // The passage is captured; clearing the selection also closes bb's own menu over it.
       selection()?.removeAllRanges();
