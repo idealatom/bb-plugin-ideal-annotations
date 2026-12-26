@@ -1,0 +1,276 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAnnotator, type Annotator, type AnnotatorHost } from "../lib/annotator";
+import { COLORS } from "../lib/replies";
+import type { Mark } from "../lib/types";
+
+// jsdom has no layout, constructable sheets or highlights.
+class Sheet {
+  replaceSync() {}
+}
+class FakeHighlight extends Set<Range> {
+  constructor(...ranges: Range[]) {
+    super(ranges);
+  }
+}
+const highlights = new Map<string, FakeHighlight>();
+const box = { left: 0, right: 100, top: 0, bottom: 20, width: 100, height: 20 } as DOMRect;
+
+const host = (overrides: Partial<AnnotatorHost> = {}): AnnotatorHost => ({
+  theme: { surface: "", text: "", muted: "", border: "", hover: "" },
+  zIndex: 1,
+  colors: COLORS,
+  comment: { icon: [], color: "amber" },
+  sideChat: { icon: [] },
+  trustedOnly: false,
+  regionOf: () => ({ key: "doc", root: document.body, lines: true, hostMenu: false, sideChat: true }),
+  rootsOf: () => [document.body],
+  onReply: vi.fn(),
+  onComment: vi.fn(),
+  onRemove: vi.fn(),
+  onSideChat: vi.fn(),
+  ...overrides,
+});
+
+let annotator: Annotator;
+beforeEach(() => {
+  vi.stubGlobal("CSSStyleSheet", Sheet);
+  vi.stubGlobal("Highlight", FakeHighlight);
+  vi.stubGlobal("CSS", { highlights });
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("DOMRect", class {
+    constructor(public left = 0, public top = 0, public width = 0, public height = 0) {}
+    get right() { return this.left + this.width; }
+    get bottom() { return this.top + this.height; }
+  });
+  Object.defineProperty(document, "adoptedStyleSheets", { value: [], writable: true, configurable: true });
+  Object.defineProperty(ShadowRoot.prototype, "adoptedStyleSheets", { value: [], writable: true, configurable: true });
+  Range.prototype.getClientRects = () => [box] as unknown as DOMRectList;
+});
+afterEach(() => {
+  annotator.dispose();
+  document.body.innerHTML = "";
+  vi.unstubAllGlobals();
+});
+
+function render(html: string) {
+  document.body.innerHTML = html;
+  annotator = createAnnotator(host());
+}
+const line = (selector: string) => {
+  const range = annotator.lineAt(document.querySelector(selector)!, document.body)!;
+  return range && annotator.passageOf(range, document.body);
+};
+
+describe("lines", () => {
+  it("takes a list item without the items nested in it", () => {
+    render("<ul><li id=a>Retry <b>5</b> times<ul><li id=b>with backoff</li></ul></li></ul>");
+    expect(line("#a")).toEqual({ quote: "Retry 5 times", occurrence: 0 });
+    expect(line("#b")).toEqual({ quote: "with backoff", occurrence: 0 });
+  });
+
+  it("tells repeated lines apart", () => {
+    render("<ul><li>Done.</li><li id=second>Done.</li></ul><p>Done.</p>");
+    expect(line("#second")).toEqual({ quote: "Done.", occurrence: 1 });
+  });
+
+  it("keeps the cells of a table row apart and skips the header row", () => {
+    render("<table><thead><tr><th id=h>Step</th></tr></thead><tbody><tr><td id=c>Migrate</td><td>Anna</td></tr></tbody></table>");
+    expect(line("#c")).toEqual({ quote: "Migrate\tAnna", occurrence: 0 });
+    expect(line("#h")).toBeNull();
+  });
+
+  it("keeps the line breaks and indentation of code", () => {
+    render("<pre id=p><code><span>if (a) {</span>\n  <span>run();</span>\n}</code></pre>");
+    expect(line("#p")?.quote).toBe("if (a) {\n  run();\n}");
+  });
+});
+
+describe("passages", () => {
+  const select = (start: [string, number], end: [string, number]) => {
+    const text = (selector: string) => document.querySelector(selector)!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text(start[0]), start[1]);
+    range.setEnd(text(end[0]), end[1]);
+    return annotator.passageOf(range, document.body)!;
+  };
+
+  it("survives a round trip through the DOM, across blocks and inline markup", () => {
+    render("<p id=a>One  two</p><p id=b>three <i>four</i></p><p id=c>two three</p>");
+    const passage = select(["#a", 5], ["#b", 5]);
+    expect(passage).toEqual({ quote: "two\nthree", occurrence: 0 });
+    expect(annotator.find(passage, document.body)!.toString()).toBe("twothree");
+    // The same words again, in one block this time.
+    expect(annotator.find({ ...passage, occurrence: 1 }, document.body)!.toString()).toBe("two three");
+    expect(annotator.find({ ...passage, occurrence: 2 }, document.body)).toBeNull();
+  });
+
+  it("comes with the text around it when it is part of a line", () => {
+    const pick = (selector: string, from: number, to: number) => {
+      const text = document.querySelector(selector)!.firstChild!;
+      getSelection()!.setBaseAndExtent(text, from, text, to);
+      return annotator.selectedTarget()!.context;
+    };
+    render("<p>Before</p><ul><li id=a>go where <b>you</b> go<ul><li>nested</li></ul></li></ul><p id=b>all</p>");
+    expect(pick("#a", 4, 8)).toEqual({ before: "go w", after: " you go" });
+    expect(pick("#b", 0, 3)).toBeNull();
+  });
+
+  it("leaves out buttons and line numbers", () => {
+    render("<div data-gutter>1</div><p id=a>call</p><button>Copy</button><p id=b>me</p>");
+    expect(select(["#a", 0], ["#b", 2]).quote).toBe("call\nme");
+  });
+
+  it("starts at the text a selection really covers", () => {
+    render("<p id=a>first</p><p id=b>second</p>");
+    // A triple click ends the range at the start of the next paragraph.
+    expect(select(["#a", 0], ["#b", 0])).toEqual({ quote: "first", occurrence: 0 });
+  });
+});
+
+const mark = (id: string, quote: string, color: Mark["color"]): Mark => ({
+  id, quote, color, region: "doc", occurrence: 0, reply: null, comment: "", images: [],
+});
+const marked = () =>
+  [...document.querySelectorAll("[data-ideal-annotations-line]")].map((line) => line.id);
+
+describe("marks", () => {
+  const words = (color: string) => [...(highlights.get(`ideal-annotations-${color}`) ?? [])].map(String);
+
+  it("marks whole lines, and leaves nothing behind", () => {
+    render("<ul><li id=a>Retry<ul><li id=b>with backoff</li></ul></li></ul><p id=c>Use Kafka</p>");
+    const before = document.body.innerHTML;
+    annotator.setMarks([mark("1", "Retry", "green"), mark("2", "Use Kafka", "red")]);
+    // The nested item is a line of its own and stays unmarked.
+    expect(marked()).toEqual(["a", "c"]);
+    expect(words("green")).toEqual([]);
+    annotator.setMarks([]);
+    expect(document.body.innerHTML).toBe(before);
+  });
+
+  it("tints only the words when part of a line is marked", () => {
+    render("<p id=a>Use Postgres for the queue</p>");
+    annotator.setMarks([mark("1", "Postgres", "green")]);
+    expect(marked()).toEqual(["a"]);
+    expect(words("green")).toEqual(["Postgres"]);
+  });
+});
+
+describe("the buttons", () => {
+  const bar = () => annotator.layer.querySelector<HTMLElement>(".bar")!;
+  const move = (selector: string, clientX: number, clientY: number) =>
+    document.querySelector(selector)!.dispatchEvent(
+      Object.assign(new MouseEvent("pointermove", { bubbles: true, composed: true, clientX, clientY })),
+    );
+
+  it("stay on marked words while the pointer crosses the rest of the line to reach them", () => {
+    vi.useFakeTimers();
+    render("<p id=a>Use <b id=w>Postgres</b> for the queue</p>");
+    const onReply = vi.fn();
+    annotator.dispose();
+    annotator = createAnnotator(host({ onReply }));
+    annotator.setReplies([{ name: "Agree", color: "green", icon: [] }]);
+    annotator.setMarks([{ ...mark("1", "Postgres", "green"), reply: "Agree" }]);
+    // The words are at 0-100 x 0-20; the buttons are drawn under them.
+    bar().getBoundingClientRect = () => ({ left: 60, right: 160, top: 26, bottom: 56 }) as DOMRect;
+    move("#w", 50, 10);
+    move("#a", 110, 24);
+    bar().querySelector("button")!.click();
+    expect(onReply.mock.calls[0]![0]).toMatchObject({ id: "1", passage: { quote: "Postgres" } });
+    vi.useRealTimers();
+  });
+
+  it("stay in one place right of the column, over a line that would run under them", () => {
+    render("<p id=a>Short</p><p id=b>Longer</p><p id=c>A line as wide as the window</p>");
+    Object.defineProperty(bar(), "offsetWidth", { value: 120 });
+    Object.defineProperty(bar(), "offsetHeight", { value: 30 });
+    vi.spyOn(annotator.layer.host, "clientWidth", "get").mockReturnValue(1010);
+    vi.spyOn(annotator.layer.host, "clientHeight", "get").mockReturnValue(700);
+    const column = vi.spyOn(document.body, "getBoundingClientRect");
+    const widths: Record<string, number> = { Short: 50, Longer: 300 };
+    Range.prototype.getClientRects = function (this: Range) {
+      const width = widths[this.toString()] ?? 1000;
+      return [{ left: 0, right: width, top: 100, bottom: 120, width, height: 20 }] as unknown as DOMRectList;
+    };
+    const at = (selector: string, right: number) => {
+      column.mockReturnValue({ right } as DOMRect);
+      annotator.hold(document.createRange());
+      annotator.hold(null);
+      move(selector, 10, 110);
+      return [bar().style.left, bar().style.top];
+    };
+    expect(at("#a", 600)).toEqual(["608px", "95px"]);
+    expect(at("#b", 600)).toEqual(["608px", "95px"]);
+    // The window is 1024 wide, its scrollbar 14 of them.
+    expect(at("#b", 1000)).toEqual(["886px", "95px"]);
+    expect(at("#c", 1000)).toEqual(["886px", "70px"]);
+  });
+
+  it("offer a side chat for selected text only", () => {
+    vi.useFakeTimers();
+    render("<p id=a>Use Postgres</p>");
+    const sideChat = () => [...bar().querySelectorAll("button")].at(-1)!;
+    move("#a", 10, 10);
+    expect([bar().hidden, sideChat().title, sideChat().hidden]).toEqual([false, "Ask in side chat", true]);
+    getSelection()!.selectAllChildren(document.querySelector("#a")!);
+    document.dispatchEvent(new MouseEvent("pointerup", { clientX: 10, clientY: 10 }));
+    vi.runAllTimers();
+    expect([bar().hidden, sideChat().hidden]).toEqual([false, false]);
+    vi.useRealTimers();
+  });
+
+  it("make way for an open comment", () => {
+    render("<p id=a>Use Postgres</p>");
+    move("#a", 10, 10);
+    expect(bar().hidden).toBe(false);
+    annotator.hold(annotator.lineAt(document.querySelector("#a")!, document.body));
+    move("#a", 12, 10);
+    expect(bar().hidden).toBe(true);
+    annotator.hold(null);
+    move("#a", 14, 10);
+    expect(bar().hidden).toBe(false);
+  });
+
+  it("leave selected text to the host where it has a menu of its own", () => {
+    document.body.innerHTML = "<p id=a>Use Postgres</p>";
+    const region = { key: "doc", root: document.body, lines: true, sideChat: true };
+    for (const hostMenu of [true, false]) {
+      vi.useFakeTimers();
+      annotator = createAnnotator(host({ regionOf: () => ({ ...region, hostMenu }) }));
+      getSelection()!.selectAllChildren(document.querySelector("#a")!);
+      document.dispatchEvent(new MouseEvent("pointerup", { clientX: 10, clientY: 10 }));
+      vi.runAllTimers();
+      expect(bar().hidden).toBe(hostMenu);
+      move("#a", 10, 10);
+      expect(bar().hidden).toBe(hostMenu);
+      if (hostMenu) annotator.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("marked text", () => {
+  it("opens a comment on click, and takes back a quick reply", () => {
+    render("<p id=a>Use Postgres</p>");
+    const [onComment, onRemove] = [vi.fn(), vi.fn()];
+    annotator.dispose();
+    annotator = createAnnotator(host({ onComment, onRemove }));
+    const click = () =>
+      document.querySelector("#a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true, clientX: 50, clientY: 10 }));
+    annotator.setMarks([{ ...mark("1", "Use Postgres", "green"), reply: "Agree" }]);
+    click();
+    expect(onComment).not.toHaveBeenCalled();
+    expect(onRemove.mock.calls[0]![0]).toMatchObject({ id: "1" });
+    annotator.setMarks([{ ...mark("2", "Use Postgres", "green"), reply: "Agree", comment: "Why?" }]);
+    click();
+    expect(onComment.mock.calls[0]![0]).toMatchObject({ id: "2" });
+    expect(onRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("is the same annotation when it is selected again", () => {
+    render("<p id=a>Use Postgres</p>");
+    annotator.setMarks([{ ...mark("1", "Use Postgres", "green"), reply: "Agree" }]);
+    getSelection()!.selectAllChildren(document.querySelector("#a")!);
+    expect(annotator.selectedTarget()).toMatchObject({ id: "1" });
+  });
+});

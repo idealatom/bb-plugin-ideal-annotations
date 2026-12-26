@@ -1,0 +1,150 @@
+// Where annotatable text is in bb's own window, and which composer it belongs
+// to. bb has no API for the text of a reply or an open file, so this reads its
+// DOM (seen on bb 0.52). If bb changes a marker below, the buttons stop
+// appearing there and nothing else breaks.
+import type { ExperimentalPanelController, ExperimentalPanelTabs, PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import type { Source } from "./schema";
+import { threadOf } from "./side-chat";
+import type { Region } from "./types";
+
+const ROW = "[data-timeline-row-id]";
+const MARKDOWN = "[data-markdown-preview]";
+const FILE = "[data-file-preview-scroll-container]";
+const FILE_PATH = '[aria-label="Copy file path"]';
+const DIFF = "[data-index]";
+const DIFF_PATH_LABEL = "Copy path for ";
+const DIFF_PATH = `[aria-label^="${DIFF_PATH_LABEL}"]`;
+const CODE = "diffs-container";
+const SIDE_PANEL = '[data-panel-id$="secondary-panel"]';
+
+/** A composer on screen: the marker is an empty element rendered inside it. */
+export type Surface = {
+  marker: Element;
+  composer: PluginComposerApi;
+  panel: ExperimentalPanelController;
+  tabs: ExperimentalPanelTabs;
+};
+const surfaces = new Set<Surface>();
+
+export function registerSurface(surface: Surface) {
+  surfaces.add(surface);
+  return () => void surfaces.delete(surface);
+}
+
+/** The element a node is in, seen from outside any shadow root. */
+function outerElement(node: Node): Element | null {
+  const root = node.getRootNode();
+  if (root instanceof ShadowRoot) return root.host;
+  return node instanceof Element ? node : node.parentElement;
+}
+
+/** The composer closest to a node: a side chat's text goes to the side chat, a pane's to that pane. */
+export function surfaceOf(node: Node): Surface | null {
+  for (let element = outerElement(node); element; element = element.parentElement) {
+    for (const surface of surfaces) if (element.contains(surface.marker)) return surface;
+  }
+  return null;
+}
+
+type Place = { source: Source; container: Element };
+
+function placeOf(node: Node): Place | null {
+  const element = outerElement(node);
+  if (!element || element.closest("[contenteditable='true'], input, textarea")) return null;
+
+  const row = element.closest(ROW);
+  if (row) {
+    const reply = row.getAttribute("data-timeline-row-id")!.includes(":assistant:") && element.closest(MARKDOWN);
+    return reply ? { source: { kind: "message" }, container: row } : null;
+  }
+  const file = element.closest(FILE);
+  const path = file && filePath(file);
+  if (path) return { source: { kind: "file", path }, container: file };
+  const diff = element.closest(DIFF);
+  const diffed = diff && diffPath(diff);
+  if (diffed) return { source: { kind: "diff", path: diffed }, container: diff };
+
+  const panel = element.closest(SIDE_PANEL);
+  const tabs = panel && surfaceOf(panel)?.tabs;
+  const tab = tabs?.tabs.find(({ key }) => key === tabs.selectedKey);
+  if (panel && (tab?.detail.kind === "file" || tab?.detail.kind === "plugin")) {
+    return { source: { kind: "tab", title: tab.title }, container: panel };
+  }
+  return null;
+}
+
+/** bb pads paths with invisible direction marks. */
+const filePath = (file: Element) => file.querySelector(FILE_PATH)?.textContent?.replace(/\u200e/g, "").trim();
+const diffPath = (diff: Element) =>
+  diff.querySelector(DIFF_PATH)?.getAttribute("aria-label")!.slice(DIFF_PATH_LABEL.length);
+
+/** The tree that holds a container's text: source and diffs are drawn in a shadow root. */
+function textRoot(container: Element): Element | ShadowRoot {
+  if (container.matches(ROW)) return container;
+  return container.querySelector(MARKDOWN) ?? container.querySelector(CODE)?.shadowRoot ?? container;
+}
+
+function regionKey({ source, container }: Place): string {
+  switch (source.kind) {
+    case "message":
+      return `message ${container.getAttribute("data-timeline-row-id")}`;
+    case "file":
+    case "diff":
+      return `${source.kind} ${source.path}`;
+    default:
+      return `tab ${(source as Extract<Source, { kind: "tab" }>).title}`;
+  }
+}
+
+export function regionOf(node: Node): Region | null {
+  const surface = surfaceOf(node);
+  const place = surface && placeOf(node);
+  if (!place) return null;
+  const root = textRoot(place.container);
+  if (!root.contains(node)) return null;
+  return {
+    key: regionKey(place),
+    root,
+    lines: root instanceof Element && root.matches(`${ROW}, ${MARKDOWN}`),
+    hostMenu: place.source.kind === "message",
+    sideChat: threadOf(surface.composer) !== null,
+  };
+}
+
+export function rootsOf(region: string): (Element | ShadowRoot)[] {
+  const [kind] = region.split(" ", 1);
+  const name = region.slice(kind!.length + 1);
+  const all = (selector: string) => [...document.querySelectorAll(selector)];
+  const containers = {
+    message: () => all(`[data-timeline-row-id="${CSS.escape(name)}"]`),
+    file: () => all(FILE).filter((file) => filePath(file) === name),
+    diff: () => all(DIFF).filter((diff) => diffPath(diff) === name),
+    tab: () =>
+      all(SIDE_PANEL).filter((panel) => {
+        const tabs = surfaceOf(panel)?.tabs;
+        return tabs?.tabs.find(({ key }) => key === tabs.selectedKey)?.title === name;
+      }),
+    // A page in the Browser has its own annotator.
+    page: () => [],
+  }[kind as "message" | "file" | "diff" | "tab" | "page"]();
+  return [...new Set(containers.map(textRoot))];
+}
+
+/** Where a range was annotated, for the agent. */
+export function sourceOf(range: Range): Source {
+  const { source } = placeOf(range.startContainer)!;
+  if (source.kind !== "file") return source;
+  const lineOf = (node: Node) =>
+    Number((node instanceof Element ? node : node.parentElement)?.closest("[data-line]")?.getAttribute("data-line"));
+  const first = lineOf(range.startContainer);
+  const last = lineOf(range.endContainer);
+  return first && last ? { ...source, lines: [first, last] } : source;
+}
+
+/** Scrolls an annotated passage into view. */
+export function reveal(range: Range) {
+  const element = range.startContainer.parentElement;
+  // bb pins the chat to its end and undoes scrolls that follow no user input.
+  element?.closest("[data-page-scroll-viewport]")?.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+  element?.scrollIntoView({ block: "center", behavior: "instant" });
+}

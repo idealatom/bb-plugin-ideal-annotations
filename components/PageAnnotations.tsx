@@ -1,0 +1,169 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  experimental_showErrorToast as showErrorToast,
+  experimental_useAppPanel as useAppPanel,
+  useComposer,
+  type ExperimentalPluginBrowserToolbarActionProps,
+} from "@get-bb/plugin-sdk/app";
+import { Button } from "@/components/ui/button";
+import { attachedIds } from "@/lib/draft";
+import { COMMENT_ICON, IMAGE_ICON, SCREENSHOT_ICON, SIDE_CHAT_ICON } from "@/lib/icons";
+import { useImages } from "@/lib/images";
+import { buttonOf, COLORS, COMMENT_COLOR } from "@/lib/replies";
+import {
+  answerExpression,
+  disposeExpression,
+  fileExpression,
+  installExpression,
+  PAGE_REGION,
+  toggleAreaExpression,
+  updateExpression,
+} from "@/lib/page";
+import { MAX_IMAGES, pageMessageSchema, type PageRequest } from "@/lib/schema";
+import { threadOf, useSideChat } from "@/lib/side-chat";
+import { annotationFor, markOf, useAnnotations, useChange, useQuickReplies } from "@/lib/store";
+import type { ShownImage } from "@/lib/types";
+import { PathIcon } from "./PathIcon";
+
+/** bb reports no page loads, so the page is asked this often whether it still has the annotator. */
+const CHECK_INTERVAL = 1000;
+
+const withoutHash = (url: string) => url.split("#")[0]!;
+
+/** bb's current colors, spelled out: a page does not have bb's variables. */
+function pageTheme() {
+  const probe = document.createElement("span");
+  document.body.append(probe);
+  const color = (name: string) => {
+    probe.style.color = `var(${name})`;
+    return getComputedStyle(probe).color;
+  };
+  const theme = {
+    surface: color("--popover"),
+    text: color("--popover-foreground"),
+    muted: color("--muted-foreground"),
+    border: color("--border"),
+    hover: color("--accent"),
+  };
+  probe.remove();
+  return theme;
+}
+
+/** The screenshot button; also keeps the annotator running in this tab's page. */
+export function PageAnnotations({ experimental_page: page, url, threadId, tabId }: ExperimentalPluginBrowserToolbarActionProps) {
+  const composer = useComposer();
+  const panel = useAppPanel();
+  const askSideChat = useSideChat();
+  const thread = threadOf(composer);
+  const replies = useQuickReplies();
+  const change = useChange();
+  const images = useImages();
+  const [picking, setPicking] = useState(false);
+  const attached = useAnnotations(attachedIds(composer));
+  const marks = useMemo(
+    () =>
+      attached
+        .filter(({ source }) => source.kind === "page" && source.url === withoutHash(url))
+        .map(markOf),
+    [attached, url],
+  );
+
+  /** Gets the page the image it asks for. */
+  async function imageFor({ request, ask }: PageRequest): Promise<ShownImage> {
+    if (ask.kind === "preview") return images.shown(ask.image);
+    if (ask.kind === "capture") {
+      return images.shown(await images.upload(composer, await images.capture({ threadId, tabId }, ask.area, ask.viewport)));
+    }
+    const { name, type, data } = (await page!.evaluate(fileExpression(request))) as { name: string; type: string; data: string };
+    const blob = await (await fetch(data)).blob();
+    return images.shown(await images.upload(composer, new File([blob], name, { type })));
+  }
+  const current = { composer, panel, askSideChat, thread, replies, change, imageFor };
+  const latest = useRef(current);
+  latest.current = current;
+
+  useEffect(
+    () =>
+      page?.onMessage((data) => {
+        const parsed = pageMessageSchema.safeParse(data);
+        if (!parsed.success) return;
+        const message = parsed.data;
+        const { composer, panel, askSideChat, thread, replies, change, imageFor } = latest.current;
+        if ("picking" in message) return setPicking(false);
+        if ("ask" in message) {
+          const answer = (shown: ShownImage | null) => void page.evaluate(answerExpression(message.request, shown)).catch(() => {});
+          imageFor(message).then(answer, (error: unknown) => {
+            showErrorToast({ error, fallbackMessage: "Could not add the image" });
+            answer(null);
+          });
+          return;
+        }
+        const { id, passage, context, page: source, action } = message;
+        const kind = passage ? "page" : "screenshot";
+        const annotation = annotationFor(id, passage, context, PAGE_REGION, { kind, ...source });
+        if (action.kind === "comment") change.save(composer, { ...annotation, comment: action.text, images: action.images });
+        else if (action.kind === "remove") change.remove(composer, annotation);
+        else if (action.kind === "side-chat") {
+          if (thread) void askSideChat(panel, thread, annotation);
+        } else {
+          const reply = replies?.find(({ name }) => name === action.name);
+          if (reply) change.reply(composer, annotation, reply);
+        }
+      }),
+    [page],
+  );
+
+  useEffect(() => {
+    if (!page) return;
+    const update = updateExpression({ replies: (replies ?? []).map(buttonOf), marks, sideChat: thread !== null });
+    let running = false;
+    const sync = async () => {
+      if (running) return;
+      running = true;
+      try {
+        if (await page.evaluate(update)) return;
+        const installed = await page.evaluate(
+          installExpression({
+            theme: pageTheme(),
+            colors: COLORS,
+            comment: { icon: COMMENT_ICON, color: COMMENT_COLOR },
+            sideChat: { icon: SIDE_CHAT_ICON },
+            imageIcon: IMAGE_ICON,
+            maxImages: MAX_IMAGES,
+          }),
+        );
+        // A page that has just loaded has no picker.
+        setPicking(false);
+        if (installed) await page.evaluate(update);
+      } catch {
+        // The tab is navigating or gone; the next check tells which.
+      } finally {
+        running = false;
+      }
+    };
+    void sync();
+    const timer = setInterval(sync, CHECK_INTERVAL);
+    return () => clearInterval(timer);
+  }, [page, url, replies, marks, thread]);
+
+  useEffect(() => () => void page?.evaluate(disposeExpression).catch(() => {}), [page]);
+
+  if (!page) return null;
+  const toggle = () => page.evaluate(toggleAreaExpression).then((on) => setPicking(on === true), () => {});
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      className="size-7 text-muted-foreground"
+      aria-label="Comment on a screenshot of an area"
+      aria-pressed={picking}
+      onClick={toggle}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && picking) void toggle();
+      }}
+    >
+      <PathIcon paths={SCREENSHOT_ICON} className="size-4" />
+    </Button>
+  );
+}

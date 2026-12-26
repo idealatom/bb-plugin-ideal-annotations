@@ -1,0 +1,53 @@
+// How a pill looks in the message box and in a sent message. bb draws the pill;
+// the plugin picks its icon by name, and bb writes that name on the element. So
+// the name says the color too, and the tint goes by it. Nothing can be added
+// inside a pill, so its cross is drawn with CSS and clicks on it are told by place.
+import { COMMENT_ICON, ICONS, SCREENSHOT_ICON, type IconName } from "./icons";
+import { COLOR_NAMES, COLORS, COMMENT_COLOR, ICON_NAMES } from "./replies";
+import type { Annotation } from "./schema";
+import type { Color } from "./types";
+
+declare const __BB_PLUGIN_ID__: string;
+
+const PREFIX = "ideal-annotations/";
+const iconId = (color: Color, icon: IconName | "comment" | "screenshot") => `${PREFIX}${color}-${icon}`;
+
+export const pillIcon = ({ reply, source }: Annotation) =>
+  reply ? iconId(reply.color, reply.icon) : iconId(COMMENT_COLOR, source.kind === "screenshot" ? "screenshot" : "comment");
+
+/** Every icon a pill can have. */
+export const PILL_ICONS: { id: string; paths: string[] }[] = [
+  { id: iconId(COMMENT_COLOR, "comment"), paths: COMMENT_ICON },
+  { id: iconId(COMMENT_COLOR, "screenshot"), paths: SCREENSHOT_ICON },
+  ...COLOR_NAMES.flatMap((color) => ICON_NAMES.map((icon) => ({ id: iconId(color, icon), paths: ICONS[icon] }))),
+];
+
+/** The cross and the space around it, at the right end of a pill. */
+const CROSS_WIDTH = 20;
+const CROSS = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E")`;
+/** In a message box; a sent message keeps its pills. */
+const REMOVABLE = `[contenteditable="true"] [data-prompt-mention-resource*='"pluginId":"${__BB_PLUGIN_ID__}"']`;
+
+const sheet = new CSSStyleSheet();
+sheet.replaceSync(`
+  ${COLOR_NAMES.map((color) => {
+    const pill = `[data-prompt-mention-resource*='"icon":"${PREFIX}${color}-']`;
+    return `
+      ${pill} { background-color: rgb(${COLORS[color]} / 0.08) !important; border-color: rgb(${COLORS[color]} / 0.16) !important }
+      ${pill} svg { color: color-mix(in oklab, rgb(${COLORS[color]}) 60%, var(--muted-foreground)) }`;
+  }).join("")}
+  ${REMOVABLE} { cursor: pointer }
+  ${REMOVABLE}::after {
+    content: ""; flex: none; align-self: center; width: 11px; height: 11px; margin-left: 2px;
+    background: currentColor; mask: ${CROSS} center / contain no-repeat; opacity: 0.45;
+  }
+  ${REMOVABLE}:hover::after { opacity: 0.9 }
+`);
+
+export const isOnCross = (pill: Element, { clientX }: MouseEvent) => clientX >= pill.getBoundingClientRect().right - CROSS_WIDTH;
+
+/** Styles the pills until the returned function is called. */
+export function stylePills() {
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  return () => void (document.adoptedStyleSheets = document.adoptedStyleSheets.filter((other) => other !== sheet));
+}

@@ -1,0 +1,865 @@
+// The annotator: buttons next to selected text and hovered lines, and colored
+// marks on the passages already annotated. Plain DOM, one implementation for
+// bb's own page (lib/app-host.ts) and for pages in Browser tabs (lib/page.ts).
+//
+// `createAnnotator` is also sent to Browser pages as text (Function#toString),
+// so everything it uses at runtime must be declared inside it.
+//
+// No element is added to the text, and nothing in it moves. A mark is a bar and a
+// tint on the lines it is in, set through one attribute and custom properties: in
+// the line's background when its padding has room for the bar, otherwise in a
+// border image that reaches out to the left, which takes no space. Words inside a
+// line are tinted with a CSS custom highlight. The buttons live in one fixed layer
+// with its own shadow root.
+import type { Color, Context, Mark, Passage, Region, ReplyButton, Target, Theme } from "./types";
+
+export type AnnotatorHost = {
+  theme: Theme;
+  zIndex: number;
+  /** "red green blue" of every color. */
+  colors: Record<Color, string>;
+  /** How the comment button looks. */
+  comment: { icon: string[]; color: Color };
+  sideChat: { icon: string[] };
+  /** Ignore events that page scripts made up. */
+  trustedOnly: boolean;
+  /** The annotatable region a node belongs to, if any. */
+  regionOf(node: Node): Region | null;
+  /** The places on screen that show a region right now. */
+  rootsOf(region: string): (Element | ShadowRoot)[];
+  /** The buttons for selected text appeared or went away. */
+  onSelectionBar?(shown: boolean): void;
+  onReply(target: Target, name: string): void;
+  onComment(target: Target): void;
+  onRemove(target: Target): void;
+  onSideChat(target: Target): void;
+};
+
+export type Annotator = ReturnType<typeof createAnnotator>;
+
+export function createAnnotator(host: AnnotatorHost) {
+  const RGB = host.colors;
+  const FOCUS = "ideal-annotations-focus";
+  const markName = (color: string) => `ideal-annotations-${color}`;
+  const hoveredName = (color: string) => `${markName(color)}-hovered`;
+  const LAYER_TAG = "ideal-annotations-layer";
+  const SKIPPED = `button, input, textarea, select, script, style, noscript, template, svg, [aria-hidden="true"], [data-gutter], ${LAYER_TAG}`;
+  const BLOCKS = new Set(
+    "ADDRESS ARTICLE ASIDE BLOCKQUOTE DD DETAILS DIV DL DT FIGCAPTION FIGURE FOOTER H1 H2 H3 H4 H5 H6 HEADER LI MAIN NAV OL P PRE SECTION SUMMARY TABLE TBODY TD TFOOT TH THEAD TR UL".split(" "),
+  );
+  const LINE = "data-ideal-annotations-line";
+  const HOVERED_LINE = "data-ideal-annotations-hovered";
+  const BAR = 3;
+  /** From the left edge of the bar to the text. */
+  const GUTTER = 8;
+  /** A line with this much padding has the bar inside. */
+  const ROOMY = 6;
+  /** How strong the color of a marked line is, also under the pointer. */
+  const TINT = 0.12;
+  const HOVERED_TINT = 0.24;
+  /** How far a mark reaches above and below its text. */
+  const LEADING = 3;
+  /** How much text around part of a line goes with it. */
+  const CONTEXT = 200;
+  const HIDE_DELAY = 250;
+  /** How long the pointer may rest on its way to the buttons. */
+  const REACH_DELAY = 400;
+  const REPAINT_DELAY = 120;
+  const EDGE = 4;
+
+  // ---- text: ranges <-> passages -------------------------------------------
+
+  /** The visible text of `root`, whitespace collapsed, with each character's place in the DOM. */
+  function readText(root: Node) {
+    const nodes: Text[] = [];
+    const blocks: Node[] = [];
+    const characters: string[] = [];
+    const owners: number[] = [];
+    const offsets: number[] = [];
+    let gap = false;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+      const element = node as Element;
+      if (element.matches(SKIPPED)) return NodeFilter.FILTER_REJECT;
+      return element.tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    });
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType !== Node.TEXT_NODE) {
+        gap = true;
+        continue;
+      }
+      let block: Node | null = node.parentNode;
+      while (block && block !== root && !BLOCKS.has(block.nodeName)) block = block.parentNode;
+      if (block !== blocks.at(-1)) gap = true;
+      const text = node as Text;
+      nodes.push(text);
+      blocks.push(block ?? root);
+      for (let offset = 0; offset < text.data.length; offset++) {
+        const character = text.data[offset]!;
+        if (/\s/.test(character)) {
+          gap = true;
+          continue;
+        }
+        if (gap && characters.length > 0) {
+          characters.push(" ");
+          owners.push(-1);
+          offsets.push(-1);
+        }
+        gap = false;
+        characters.push(character);
+        owners.push(nodes.length - 1);
+        offsets.push(offset);
+      }
+    }
+    return { text: characters.join(""), nodes, blocks, owners, offsets };
+  }
+  type PageText = ReturnType<typeof readText>;
+
+  /** What to write between two characters that have whitespace between them. */
+  function separator(page: PageText, before: number, after: number): string {
+    const [a, b] = [page.owners[before]!, page.owners[after]!];
+    const [from, to] = [page.offsets[before]! + 1, page.offsets[after]!];
+    const [blockA, blockB] = [page.blocks[a]!, page.blocks[b]!];
+    const raw =
+      a === b
+        ? page.nodes[a]!.data.slice(from, to)
+        : page.nodes[a]!.data.slice(from) +
+          page.nodes.slice(a + 1, b).map((node) => node.data).join("") +
+          page.nodes[b]!.data.slice(0, to);
+    if (blockA instanceof Element && blockA.closest("pre")) {
+      return blockA === blockB ? raw : `\n${raw.replace(/\n/g, "")}`;
+    }
+    if (blockA === blockB) return raw === "" ? "\n" : " ";
+    const cells = /^T[DH]$/;
+    const sameRow = cells.test(blockA.nodeName) && cells.test(blockB.nodeName) && blockA.parentNode === blockB.parentNode;
+    return sameRow ? "\t" : "\n";
+  }
+
+  /** The part of `range` inside `root` as a passage, or null when it holds no text. */
+  function passageOf(range: Range, root: Node): Passage | null {
+    const page = readText(root);
+    const spans = page.nodes.map((node) =>
+      range.intersectsNode(node)
+        ? [
+            node === range.startContainer ? range.startOffset : 0,
+            node === range.endContainer ? range.endOffset : node.length,
+          ]
+        : null,
+    );
+    let first = -1;
+    let last = -1;
+    page.owners.forEach((owner, index) => {
+      const span = owner < 0 ? null : spans[owner];
+      if (!span || page.offsets[index]! < span[0]! || page.offsets[index]! >= span[1]!) return;
+      if (first < 0) first = index;
+      last = index;
+    });
+    if (first < 0) return null;
+    const needle = page.text.slice(first, last + 1);
+    let occurrence = 0;
+    for (let at = page.text.indexOf(needle); at < first; at = page.text.indexOf(needle, at + 1)) occurrence++;
+    let quote = "";
+    for (let index = first; index <= last; index++) {
+      quote += page.owners[index]! < 0 ? separator(page, index - 1, index + 1) : page.text[index];
+    }
+    return { quote, occurrence };
+  }
+
+  /** The first and last character of a passage in the text. */
+  function locate({ quote, occurrence }: Passage, page: PageText): [first: number, last: number] | null {
+    const needle = quote.replace(/\s+/g, " ").trim();
+    let at = page.text.indexOf(needle);
+    for (let skip = occurrence; skip > 0 && at >= 0; skip--) at = page.text.indexOf(needle, at + 1);
+    return at < 0 ? null : [at, at + needle.length - 1];
+  }
+
+  function rangeOf(page: PageText, first: number, last: number): Range {
+    const range = document.createRange();
+    range.setStart(page.nodes[page.owners[first]!]!, page.offsets[first]!);
+    range.setEnd(page.nodes[page.owners[last]!]!, page.offsets[last]! + 1);
+    return range;
+  }
+
+  /** The line a node is in: a paragraph, heading, list item, table row, code block, or line of a source file. */
+  function lineOf(node: Node, root: Node): HTMLElement | null {
+    const element = node instanceof Element ? node : node.parentElement;
+    for (const selector of ["[data-line]", "pre, tr", "li", "p, h1, h2, h3, h4, h5, h6, dt, dd"]) {
+      const line = element?.closest<HTMLElement>(selector);
+      if (line && line !== root && root.contains(line)) return line;
+    }
+    return null;
+  }
+
+  /** The line a character is in, or null for text directly in the root. */
+  function lineOfCharacter(page: PageText, root: Node, index: number): HTMLElement | null {
+    const node = page.nodes[page.owners[index]!];
+    if (!node) return null;
+    // Text outside any such element, as on many web pages, takes the box it is in.
+    const line = lineOf(node, root) ?? page.blocks[page.owners[index]!]!;
+    return line instanceof HTMLElement && line !== root ? line : null;
+  }
+
+  function contextOf(passage: Passage, root: Node): Context | null {
+    const page = readText(root);
+    const [first, last] = locate(passage, page)!;
+    const line = lineOfCharacter(page, root, first);
+    if (!line || line !== lineOfCharacter(page, root, last)) return null;
+    const reach = (from: number, step: 1 | -1) => {
+      let end = from;
+      while (Math.abs(end - from) < CONTEXT) {
+        const next = page.owners[end + step] === -1 ? end + 2 * step : end + step;
+        if (lineOfCharacter(page, root, next) !== line) return { end, cut: "" };
+        end = next;
+      }
+      return { end, cut: "…" };
+    };
+    const [start, end] = [reach(first, -1), reach(last, 1)];
+    const before = start.cut + page.text.slice(start.end, first);
+    const after = page.text.slice(last + 1, end.end + 1) + end.cut;
+    return before || after ? { before, after } : null;
+  }
+
+  /** The text of the line under the pointer. */
+  function lineAt(node: Node, root: Node): Range | null {
+    const line = lineOf(node, root);
+    // A table's header row names the columns; there is nothing to reply to.
+    if (!line || line.closest("thead")) return null;
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    // The items of a nested list are lines of their own.
+    const nested = line.tagName === "LI" ? line.querySelector("ul, ol") : null;
+    if (nested) range.setEndBefore(nested);
+    return range;
+  }
+
+  const rectsOf = (range: Range) => [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+
+  // ---- marks ---------------------------------------------------------------
+
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    [${LINE}="inside"] {
+      background-image: var(--ideal-annotations-image) !important;
+      background-size: var(--ideal-annotations-size) !important;
+      background-position: var(--ideal-annotations-position) !important;
+      background-repeat: no-repeat !important;
+      background-origin: border-box !important;
+    }
+    [${LINE}="outside"] { border-image: var(--ideal-annotations-image) !important }
+    ${Object.entries(RGB)
+      .map(([color, rgb]) => `::highlight(${markName(color)}), ::highlight(${hoveredName(color)}) { background-color: rgb(${rgb} / 0.2) }`)
+      .join("\n")}
+    [${HOVERED_LINE}] { cursor: pointer !important }
+    ::highlight(${FOCUS}) { background-color: rgb(${RGB.gray} / 0.22) }
+  `);
+  /** Text is styled by the tree it is in, so a source viewer's shadow root needs the sheet too. */
+  function adopt(root: Node) {
+    const tree = root.getRootNode() as Document | ShadowRoot;
+    if (!tree.adoptedStyleSheets.includes(sheet)) tree.adoptedStyleSheets = [...tree.adoptedStyleSheets, sheet];
+    trees.add(tree);
+  }
+  const trees = new Set<Document | ShadowRoot>();
+
+  /** One mark's part of one line, measured from the top of the line; `outset` is how far left of the line it starts. */
+  type Strip = {
+    id: string; range: Range; line: HTMLElement; color: Color; whole: boolean; top: number; height: number; outset: number;
+  };
+
+  let marks: Mark[] = [];
+  /** The mark under the pointer, which a click acts on. */
+  let hovered: string | null = null;
+  const painted = new Map<string, Range[]>();
+  let strips: Strip[] = [];
+  const lines = new Set<HTMLElement>();
+  /** The passage a comment is being written for. */
+  let held: Range | null = null;
+
+  /** The lines a passage is in, each with its own part of it, and whether it takes up all of them. */
+  function linesOf(page: PageText, root: Node, first: number, last: number) {
+    const parts = new Map<HTMLElement | null, [first: number, last: number]>();
+    let owner = -1;
+    let line: HTMLElement | null = null;
+    for (let index = first; index <= last; index++) {
+      if (page.owners[index]! < 0) continue;
+      if (page.owners[index] !== owner) line = lineOfCharacter(page, root, index);
+      owner = page.owners[index]!;
+      const part = parts.get(line);
+      if (part) part[1] = index;
+      else parts.set(line, [index, index]);
+    }
+    const before = lineOfCharacter(page, root, page.owners[first - 1] === -1 ? first - 2 : first - 1);
+    const after = lineOfCharacter(page, root, page.owners[last + 1] === -1 ? last + 2 : last + 1);
+    const whole = !parts.has(null) && !(before && parts.has(before)) && !(after && parts.has(after));
+    return { whole, parts: [...parts].flatMap(([line, [from, to]]) => (line ? [{ line, range: rangeOf(page, from, to) }] : [])) };
+  }
+
+  function highlight(name: string, ranges: Range[]) {
+    if (ranges.length > 0) CSS.highlights.set(name, new Highlight(...ranges));
+    else CSS.highlights.delete(name);
+  }
+
+  function paint() {
+    painted.clear();
+    strips = [];
+    const byRegion = new Map<string, Mark[]>();
+    for (const mark of marks) byRegion.set(mark.region, [...(byRegion.get(mark.region) ?? []), mark]);
+    const words = new Map<string, Range[]>();
+    for (const [region, group] of byRegion) {
+      for (const root of host.rootsOf(region)) {
+        adopt(root);
+        const page = readText(root);
+        for (const { id, color, ...passage } of group) {
+          const found = locate(passage, page);
+          if (!found) continue;
+          const range = rangeOf(page, ...found);
+          painted.set(id, [...(painted.get(id) ?? []), range]);
+          const { whole, parts } = linesOf(page, root, ...found);
+          for (const part of parts) strips.push({ id, color, whole, ...part, top: 0, height: 0, outset: 0 });
+          if (!whole) words.set(color, [...(words.get(color) ?? []), range]);
+        }
+      }
+    }
+    for (const color of Object.keys(RGB)) highlight(markName(color), words.get(color) ?? []);
+    paintLines();
+    paintHovered();
+    refresh();
+  }
+
+  const tintOf = ({ id }: Strip) => (id === hovered ? HOVERED_TINT : TINT);
+
+  function outsetOf(line: HTMLElement): number {
+    if (line.tagName === "TR" || parseFloat(getComputedStyle(line).paddingLeft) >= ROOMY) return 0;
+    // The bullet or number of a list item stays between the bar and the text.
+    const edge = line.tagName === "LI" ? line.parentElement! : line;
+    return line.getBoundingClientRect().left - edge.getBoundingClientRect().left + GUTTER;
+  }
+
+  /** The strips of one line as background layers. */
+  function backgroundOf(group: Strip[]) {
+    const layers = group.flatMap((strip) => {
+      const { color, whole, top, height } = strip;
+      const layer = (alpha: number, width: string) => ({
+        image: `linear-gradient(rgb(${RGB[color]} / ${alpha}) 0 0)`,
+        size: `${width} ${height}px`,
+        position: `0 ${top}px`,
+      });
+      return whole ? [layer(1, `${BAR}px`), layer(tintOf(strip), "100%")] : [layer(1, `${BAR}px`)];
+    });
+    const list = (key: "image" | "size" | "position") => layers.map((layer) => layer[key]).join(", ");
+    return { image: list("image"), size: list("size"), position: list("position") };
+  }
+
+  /** The strips of one line as a border image. There is one per line, so a mark on the whole line stands for the others. */
+  function borderImageOf(group: Strip[], height: number, outset: number) {
+    const whole = group.find((strip) => strip.whole);
+    if (whole) {
+      const rgb = RGB[whole.color];
+      const below = height - whole.top - whole.height;
+      const image = `linear-gradient(90deg, rgb(${rgb}) ${BAR}px, rgb(${rgb} / ${tintOf(whole)}) 0)`;
+      return `${image} 0 0 0 ${BAR} fill / ${whole.top}px 0 ${below}px ${BAR}px / 0 0 0 ${outset}px`;
+    }
+    const stops = [...group]
+      .sort((a, b) => a.top - b.top)
+      .map(({ color, top, height }) => `#0000 ${top}px, rgb(${RGB[color]}) 0 ${top + height}px, #0000 0`);
+    return `linear-gradient(${stops.join(", ")}) 0 0 0 ${BAR} / 0 0 0 ${BAR}px / 0 0 0 ${outset}px`;
+  }
+
+  function paintLines() {
+    const byLine = new Map<HTMLElement, Strip[]>();
+    for (const strip of strips) byLine.set(strip.line, [...(byLine.get(strip.line) ?? []), strip]);
+    for (const line of lines) if (!byLine.has(line)) clearLine(line);
+    for (const [line, group] of byLine) {
+      const box = line.getBoundingClientRect();
+      const outset = outsetOf(line);
+      for (const strip of group) {
+        const rects = rectsOf(strip.range);
+        const top = Math.max(box.top, Math.min(...rects.map((rect) => rect.top)) - LEADING);
+        const bottom = Math.min(box.bottom, Math.max(...rects.map((rect) => rect.bottom)) + LEADING);
+        strip.top = top - box.top;
+        strip.height = Math.max(0, bottom - top);
+        strip.outset = outset;
+      }
+      line.setAttribute(LINE, outset > 0 ? "outside" : "inside");
+      line.toggleAttribute(HOVERED_LINE, group.some(({ id }) => id === hovered));
+      const values = outset > 0 ? { image: borderImageOf(group, box.height, outset) } : backgroundOf(group);
+      for (const [key, value] of Object.entries(values)) line.style.setProperty(`--ideal-annotations-${key}`, value);
+      if (lines.has(line)) continue;
+      lines.add(line);
+      sizes.observe(line);
+    }
+  }
+
+  function clearLine(line: HTMLElement) {
+    line.removeAttribute(LINE);
+    line.removeAttribute(HOVERED_LINE);
+    for (const key of ["image", "size", "position"]) line.style.removeProperty(`--ideal-annotations-${key}`);
+    if (line.getAttribute("style") === "") line.removeAttribute("style");
+    lines.delete(line);
+    sizes.unobserve(line);
+  }
+
+  const sizes = new ResizeObserver(() => {
+    paintLines();
+    refresh();
+  });
+
+  /** Marked words get their color twice under the pointer; for a marked line `tintOf` does it. */
+  function paintHovered() {
+    const words = strips.filter(({ id, whole }) => id === hovered && !whole);
+    for (const color of Object.keys(RGB)) {
+      highlight(hoveredName(color), words.filter((strip) => strip.color === color).map(({ range }) => range));
+    }
+  }
+
+  function setHovered(id: string | null) {
+    if (id === hovered) return;
+    hovered = id;
+    paintLines();
+    paintHovered();
+  }
+
+  function paintHeld() {
+    if (held) adopt(held.startContainer);
+    highlight(FOCUS, held ? [held] : []);
+  }
+
+  /** The attached annotation this target stands for. */
+  function markOf({ id, region, passage }: Target): Mark | undefined {
+    return (
+      marks.find((mark) => mark.id === id) ??
+      marks.find(
+        (mark) =>
+          mark.region === region.key && mark.quote === passage.quote && mark.occurrence === passage.occurrence,
+      )
+    );
+  }
+
+  /** The mark at a point; marked words win over the marked line they are in. */
+  function markAt(x: number, y: number): { id: string; range: Range; whole: boolean } | null {
+    const hits = [...painted].flatMap(([id, ranges]) => {
+      const range = ranges.find((candidate) =>
+        rectsOf(candidate).some((rect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom),
+      );
+      return range ? [{ id, range, whole: strips.some((strip) => strip.id === id && strip.whole) }] : [];
+    });
+    if (hits.length > 0) return hits.find(({ whole }) => !whole) ?? hits[0]!;
+    // The bar, and all of a line marked as a whole, belong to the mark too.
+    const strip = strips.find(({ line, whole, top, height, outset }) => {
+      const box = line.getBoundingClientRect();
+      const left = box.left - outset;
+      const right = whole ? box.right : left + GUTTER;
+      return x >= left && x <= right && y >= box.top + top && y <= box.top + top + height;
+    });
+    if (!strip) return null;
+    const { id, line, whole } = strip;
+    return { id, whole, range: painted.get(id)!.find((range) => range.intersectsNode(line))! };
+  }
+
+  // ---- the buttons -----------------------------------------------------------
+
+  const layer = document.createElement(LAYER_TAG);
+  layer.style.cssText = `position:fixed;inset:0;z-index:${host.zIndex};pointer-events:none`;
+  const shadow = layer.attachShadow({ mode: "closed" });
+  const styles = new CSSStyleSheet();
+  styles.replaceSync(`
+    :host { all: initial }
+    .bar {
+      position: fixed; display: flex; gap: 1px; padding: 2px; pointer-events: auto; box-sizing: border-box;
+      background: ${host.theme.surface}; color: ${host.theme.muted};
+      border: 1px solid ${host.theme.border}; border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
+      font: 14px/1 system-ui, sans-serif;
+    }
+    .bar[hidden] { display: none }
+    .bar button {
+      all: unset; box-sizing: border-box; display: grid; place-items: center; min-width: 28px; height: 26px;
+      padding: 0 6px; border-radius: 6px; cursor: pointer;
+    }
+    .bar button:hover { background: ${host.theme.hover}; color: ${host.theme.text} }
+    .bar button:focus-visible { outline: 2px solid ${host.theme.muted} }
+    .bar button[aria-pressed="true"] { color: rgb(var(--color)); background: rgb(var(--color) / 0.16) }
+    .bar button[hidden] { display: none }
+    .bar svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+    @media (pointer: coarse) { .bar button { min-width: 40px; height: 40px } }
+  `);
+  shadow.adoptedStyleSheets = [styles];
+  const bar = document.createElement("div");
+  bar.className = "bar";
+  bar.setAttribute("role", "toolbar");
+  bar.setAttribute("aria-label", "Annotate this passage");
+  bar.hidden = true;
+  shadow.append(bar);
+  document.body.append(layer);
+
+  let replies: ReplyButton[] = [];
+  let target: Target | null = null;
+  /** Text is selected, so hovering shows nothing. */
+  let selected = false;
+  /**
+   * Where the pointer met the target, from the start of its text: the buttons go there when the target is
+   * selected or is part of a line. Null for a whole line, which has them on the right.
+   */
+  let near: { x: number; y: number } | null = null;
+  /** Where the pointer last was on the target. */
+  let from = { x: 0, y: 0 };
+
+  /** Brings one button up to date with the mark on the target. */
+  type Update = (mark: Mark | undefined) => void;
+  let updates: Update[] = [];
+
+  const hasComment = ({ comment, images }: Mark) => comment !== "" || images.length > 0;
+
+  const accepts = (event: Event) => event.isTrusted || !host.trustedOnly;
+
+  function addButton(icon: string[], label: string, run: (target: Target) => void) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    for (const d of icon) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    button.append(svg);
+    // Keeps the selection and the focus where they are.
+    button.addEventListener("pointerdown", (event) => event.preventDefault());
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", (event) => {
+      if (accepts(event)) act(run);
+    });
+    bar.append(button);
+    return button;
+  }
+
+  /** A button that stays pressed while the target has what it adds. */
+  function addToggle(icon: string[], label: string, color: Color, pressed: (mark: Mark) => boolean, run: (target: Target) => void) {
+    const button = addButton(icon, label, run);
+    button.style.setProperty("--color", RGB[color]);
+    updates.push((mark) => button.setAttribute("aria-pressed", String(!!mark && pressed(mark))));
+  }
+
+  /** Runs a button for the current target, saying which annotation it already has. */
+  function act(run: (target: Target) => void) {
+    if (!target) return;
+    const acted = { ...target, id: markOf(target)?.id ?? null };
+    if (selected) {
+      // The passage is captured; clearing the selection also closes bb's own menu over it.
+      selection()?.removeAllRanges();
+      hide();
+    }
+    run(acted);
+  }
+
+  function drawButtons() {
+    bar.replaceChildren();
+    updates = [];
+    for (const { icon, name, color } of replies) {
+      addToggle(icon, name, color, (mark) => mark.reply === name, (acted) => host.onReply(acted, name));
+    }
+    addToggle(host.comment.icon, "Comment", host.comment.color, hasComment, host.onComment);
+    const sideChat = addButton(host.sideChat.icon, "Ask in side chat", host.onSideChat);
+    updates.push(() => (sideChat.hidden = !selected || !target?.region.sideChat));
+    refresh();
+  }
+
+  /** Brings the pressed states and the position up to date. */
+  function refresh() {
+    const mark = target ? markOf(target) : undefined;
+    for (const update of updates) update(mark);
+    if (target && !target.range.startContainer.isConnected) hide();
+    place();
+  }
+
+  function show(next: Target, options: { selected: boolean; at: { x: number; y: number } | null }) {
+    stay();
+    target = next;
+    selected = options.selected;
+    const [start] = rectsOf(next.range);
+    near = options.at && start ? { x: options.at.x - start.left, y: options.at.y - start.top } : null;
+    bar.hidden = false;
+    if (selected) host.onSelectionBar?.(true);
+    refresh();
+  }
+
+  function hide() {
+    stay();
+    if (selected && target) host.onSelectionBar?.(false);
+    target = null;
+    selected = false;
+    bar.hidden = true;
+  }
+
+  /** Cancels a pending `hide` or switch to another target. */
+  function stay() {
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+  }
+
+  /** The visible box of the nearest scroll area around a node. */
+  function clipOf(node: Node): DOMRect {
+    // Unlike `innerWidth`, the layer ends where the page's scrollbar starts, which is drawn over everything.
+    const { clientWidth: right, clientHeight: bottom } = layer;
+    let element = node instanceof Element ? node : node.parentElement;
+    while (element) {
+      if (/auto|scroll/.test(getComputedStyle(element).overflowY)) {
+        const box = element.getBoundingClientRect();
+        const top = Math.max(0, box.top);
+        const left = Math.max(0, box.left);
+        return new DOMRect(left, top, Math.min(right, box.right) - left, Math.min(bottom, box.bottom) - top);
+      }
+      const root: Node = element.getRootNode();
+      element = element.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+    }
+    return new DOMRect(0, 0, right, bottom);
+  }
+
+  /** Where to put a box of this size next to a point of a range, which is given from the start of its text. */
+  function beside(range: Range, point: { x: number; y: number }, { width, height }: { width: number; height: number }) {
+    const rects = rectsOf(range);
+    const [first, last] = [rects[0], rects.at(-1)];
+    if (!first || !last) return null;
+    const clip = clipOf(range.startContainer);
+    const [x, y] = [first.left + point.x, first.top + point.y];
+    const distance = (rect: DOMRect) => Math.max(rect.top - y, y - rect.bottom, 0);
+    const row = rects.reduce((best, rect) => (distance(rect) < distance(best) ? rect : best));
+    // Clear of the text, and of a pointer that went past it.
+    const [above, below] = [Math.min(row.top, y - 6) - height - 6, Math.max(row.bottom, y + 6) + 6];
+    // Under the pointer, or over it when the text goes on below.
+    let top = row === first && last.top >= first.bottom ? above : below;
+    if (top < clip.top) top = below;
+    else if (top + height > clip.bottom) top = above;
+    return { left: Math.max(clip.left + EDGE, Math.min(x - width / 2, clip.right - width - EDGE)), top };
+  }
+
+  function place() {
+    if (!target || bar.hidden) return;
+    const rects = rectsOf(target.range);
+    const clip = clipOf(target.range.startContainer);
+    const first = rects[0];
+    const last = rects.at(-1);
+    if (!first || !last || last.bottom < clip.top || first.top > clip.bottom) return hide();
+    const width = bar.offsetWidth;
+    const height = bar.offsetHeight;
+    let left: number;
+    let top: number;
+
+    if (near) ({ left, top } = beside(target.range, near, { width, height })!);
+    else {
+      // Right of the column of text, as far as the pane goes: the same place for every line.
+      const column = target.region.root as Element;
+      left = Math.min(column.getBoundingClientRect().right + 8, clipOf(column).right - width - EDGE);
+      top = first.top + first.height / 2 - height / 2;
+      // Over a line that is so long that the buttons would cover its end.
+      if (rects.some((rect) => rect.right > left && rect.top < top + height && rect.bottom > top)) {
+        top = first.top - height < clip.top ? last.bottom : first.top - height;
+      }
+    }
+    top = Math.max(clip.top + EDGE, Math.min(top, clip.bottom - height - EDGE));
+    bar.style.left = `${Math.round(left)}px`;
+    bar.style.top = `${Math.round(top)}px`;
+  }
+
+  // ---- following the user ----------------------------------------------------
+
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let selectionTimer: ReturnType<typeof setTimeout> | undefined;
+  let paintTimer: ReturnType<typeof setTimeout> | undefined;
+  let pressed = false;
+  /** Where the user last pressed; a selection inside a shadow root is only readable from that root. */
+  let lastNode: Node = document.body;
+
+  const nodeAt = (event: Event) => event.composedPath()[0] as Node;
+
+  function selection(): Selection | null {
+    const root = lastNode.getRootNode();
+    // Chromium only; elsewhere the document's selection reports the shadow host.
+    if (root instanceof ShadowRoot && "getSelection" in root) return (root.getSelection as () => Selection | null)();
+    return document.getSelection();
+  }
+
+  function selectedTarget(): Target | null {
+    const current = selection();
+    if (!current || current.isCollapsed || current.rangeCount === 0) return null;
+    const range = current.getRangeAt(0).cloneRange();
+    const region = host.regionOf(range.startContainer);
+    const passage = region && passageOf(range, region.root);
+    if (!passage) return null;
+    const target = { region, passage, context: contextOf(passage, region.root), range, id: null };
+    return { ...target, id: markOf(target)?.id ?? null };
+  }
+
+  /** `at`: where the pointer was let go; the end of the text for a selection made with the keyboard. */
+  function followSelection(at?: { x: number; y: number }) {
+    const next = selectedTarget();
+    if (next && selected && onTarget(next)) return;
+    if (next && !next.region.hostMenu) {
+      const end = rectsOf(next.range).at(-1);
+      show(next, { selected: true, at: at ?? (end ? { x: end.right, y: end.bottom } : null) });
+    } else if (next || selected) {
+      hide();
+      selected = !!next;
+    }
+  }
+
+  function hoveredTarget(event: PointerEvent): (Target & { part: boolean }) | null {
+    const node = nodeAt(event);
+    const region = host.regionOf(node);
+    if (!region) return null;
+    const hit = markAt(event.clientX, event.clientY);
+    const range = hit?.range ?? (region.lines ? lineAt(node, region.root) : null);
+    if (!range) return null;
+    const passage = passageOf(range, region.root);
+    return passage && { region, passage, context: null, range, id: hit?.id ?? null, part: !!hit && !hit.whole };
+  }
+
+  const onTarget = ({ region, passage }: Target) =>
+    target?.region.key === region.key &&
+    target.passage.quote === passage.quote &&
+    target.passage.occurrence === passage.occurrence;
+
+  /** Between the target and its buttons, where the pointer may cross other text. */
+  function reaching({ clientX, clientY }: PointerEvent): boolean {
+    if (!target) return false;
+    const box = bar.getBoundingClientRect();
+    return (
+      clientX >= Math.min(from.x, box.left) - EDGE &&
+      clientX <= Math.max(from.x, box.right) + EDGE &&
+      clientY >= Math.min(from.y, box.top) - EDGE &&
+      clientY <= Math.max(from.y, box.bottom) + EDGE
+    );
+  }
+
+  function onPointerMove(event: PointerEvent) {
+    if (pressed || selected || held) return setHovered(null);
+    if (event.composedPath().includes(layer)) return stay();
+    const next = hoveredTarget(event);
+    setHovered(next?.id ?? null);
+    const point = { x: event.clientX, y: event.clientY };
+    if (next && onTarget(next)) {
+      from = point;
+      return stay();
+    }
+    const leave = () => {
+      if (!next) return hide();
+      from = point;
+      // Without lines, as on web pages, there is no column of text to be right of.
+      show(next, { selected: false, at: next.part || !next.region.lines ? point : null });
+    };
+    if (reaching(event)) {
+      stay();
+      leaveTimer = setTimeout(leave, REACH_DELAY);
+    } else if (next) leave();
+    else if (target) leaveTimer ??= setTimeout(hide, HIDE_DELAY);
+  }
+
+  function onPointerDown(event: PointerEvent) {
+    if (event.composedPath().includes(layer)) return;
+    lastNode = nodeAt(event);
+    pressed = true;
+    hide();
+  }
+
+  function onPointerUp({ clientX, clientY }: PointerEvent) {
+    pressed = false;
+    // The browser settles the selection after this event.
+    setTimeout(() => followSelection({ x: clientX, y: clientY }));
+  }
+
+  function onSelectionChange() {
+    if (pressed) return;
+    clearTimeout(selectionTimer);
+    selectionTimer = setTimeout(() => followSelection(), 200);
+  }
+
+  function onClick(event: MouseEvent) {
+    if (!accepts(event) || event.button !== 0 || painted.size === 0) return;
+    if (event.composedPath().includes(layer) || selection()?.isCollapsed === false) return;
+    const node = nodeAt(event);
+    if (node instanceof Element && node.closest("a, button, input, textarea, select, [contenteditable]")) return;
+    const region = host.regionOf(node);
+    const hit = region && markAt(event.clientX, event.clientY);
+    const mark = hit && marks.find(({ id }) => id === hit.id);
+    if (!mark) return;
+    // A quick reply has nothing to edit, so a click takes it back.
+    const run = hasComment(mark) ? host.onComment : host.onRemove;
+    run({ region, passage: mark, context: null, range: hit.range, id: hit.id });
+  }
+
+  let placing = 0;
+  function onScroll() {
+    cancelAnimationFrame(placing);
+    placing = requestAnimationFrame(place);
+  }
+
+  const observer = new MutationObserver(() => {
+    if (marks.length === 0 && !target) return;
+    if (paintTimer !== undefined) return;
+    paintTimer = setTimeout(() => {
+      paintTimer = undefined;
+      paint();
+    }, REPAINT_DELAY);
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+  const stop = new AbortController();
+  const listen = { capture: true, passive: true, signal: stop.signal };
+  document.addEventListener("pointermove", onPointerMove, listen);
+  document.documentElement.addEventListener("pointerleave", () => setHovered(null), { signal: stop.signal });
+  document.addEventListener("pointerdown", onPointerDown, listen);
+  document.addEventListener("pointerup", onPointerUp, listen);
+  document.addEventListener("pointercancel", onPointerUp, listen);
+  document.addEventListener("selectionchange", onSelectionChange, listen);
+  document.addEventListener("click", onClick, listen);
+  document.addEventListener("scroll", onScroll, listen);
+  window.addEventListener("resize", onScroll, listen);
+
+  drawButtons();
+
+  return {
+    /** The shadow root of the floating layer, for a host that draws more in it. */
+    layer: shadow,
+    passageOf,
+    lineAt,
+    selectedTarget,
+    beside,
+    /** The passage as a range in the given text, or null when it is not there. */
+    find(passage: Passage, root: Node): Range | null {
+      const page = readText(root);
+      const found = locate(passage, page);
+      return found && rangeOf(page, ...found);
+    },
+    setReplies(next: ReplyButton[]) {
+      replies = next;
+      drawButtons();
+    },
+    setMarks(next: Mark[]) {
+      marks = next;
+      paint();
+    },
+    /** Keeps a passage emphasized, and the buttons away, while its comment is open. */
+    hold(range: Range | null) {
+      held = range;
+      if (held) hide();
+      paintHeld();
+    },
+    /** Where an attached annotation is on screen. */
+    rangeOfMark: (id: string): Range | null => painted.get(id)?.[0] ?? null,
+    dispose() {
+      stop.abort();
+      observer.disconnect();
+      sizes.disconnect();
+      for (const line of [...lines]) clearLine(line);
+      cancelAnimationFrame(placing);
+      for (const timer of [leaveTimer, selectionTimer, paintTimer]) clearTimeout(timer);
+      for (const color of Object.keys(RGB)) {
+        CSS.highlights.delete(markName(color));
+        CSS.highlights.delete(hoveredName(color));
+      }
+      CSS.highlights.delete(FOCUS);
+      for (const tree of trees) tree.adoptedStyleSheets = tree.adoptedStyleSheets.filter((other) => other !== sheet);
+      layer.remove();
+    },
+  };
+}
