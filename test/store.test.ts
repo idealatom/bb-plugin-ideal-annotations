@@ -34,6 +34,17 @@ it("shows a pill only when the annotation is saved, and changes nothing when tha
   expect(showErrorToast).toHaveBeenCalledTimes(2);
 });
 
+it("can save a passage again after its message box was gone", async () => {
+  const [change, composer] = [useIn(useChange), fakeComposer()];
+  const replace = vi.spyOn(composer, "replace").mockImplementation(() => {
+    throw new Error("closed");
+  });
+  expect(await change.save(composer, annotation("1"))).toBe(false);
+  expect(showErrorToast).toHaveBeenCalledOnce();
+  replace.mockRestore();
+  expect(await change.save(composer, annotation("1"))).toBe(true);
+});
+
 it("does not bring back a pill that was removed while its change was being saved", async () => {
   const [change, composer] = [useIn(useChange), fakeComposer()];
   await change.save(composer, annotation("1"));

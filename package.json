@@ -6,11 +6,13 @@
   "license": "MIT",
   "keywords": [
     "bb-plugin",
-    "annotations",
     "quick-reply",
-    "comments",
+    "inline-comments",
+    "feedback",
     "review",
-    "browser"
+    "markdown",
+    "browser",
+    "screenshot"
   ],
   "repository": {
     "type": "git",
@@ -22,13 +24,27 @@
   },
   "bb": {
     "name": "Ideal Annotations",
-    "description": "React to any line or selection in chats, files and web pages. Quick replies and comments land in your message box as pills, so you can keep typing.",
+    "description": "React to any line in chats, files and web pages. Quick replies and comments collect in your message box and go out as one message.",
     "branding": {
       "icon": "MessageSquarePlus"
     },
     "server": "./server.ts",
     "app": "./app.tsx",
     "skills": []
+  },
+  "bbMarketplace": {
+    "category": "thread-content",
+    "secondaryCategories": [
+      "code-and-reviews"
+    ],
+    "screenshots": [
+      "./screenshots/chat.png",
+      "./screenshots/select.png",
+      "./screenshots/comment.png",
+      "./screenshots/document.png",
+      "./screenshots/browser.png",
+      "./screenshots/settings.png"
+    ]
   },
   "scripts": {
     "build": "bb plugin build",

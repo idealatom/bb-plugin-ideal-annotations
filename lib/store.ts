@@ -152,8 +152,8 @@ export function useChange() {
         const passage = JSON.stringify([composer.key, source, region, quote || id, occurrence]);
         if (saving.has(passage)) return false;
         saving.add(passage);
-        const editing = isAttached(composer, id);
         try {
+          const editing = isAttached(composer, id);
           await rpc.call("save", annotation);
           put([annotation]);
           // Not when the user has removed the pill in the meantime.
