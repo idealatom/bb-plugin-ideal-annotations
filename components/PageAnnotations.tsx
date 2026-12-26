@@ -135,7 +135,7 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
   );
   const wanted = useRef(update);
   wanted.current = update;
-  const sync = useRef(() => {});
+  const sync = useRef(async () => {});
 
   useEffect(() => {
     if (!page) return;
@@ -172,15 +172,15 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
         running = false;
       }
     };
-    const timer = setInterval(() => sync.current(), CHECK_INTERVAL);
+    const timer = setInterval(() => void sync.current(), CHECK_INTERVAL);
     return () => {
       stopped = true;
       clearInterval(timer);
-      sync.current = () => {};
+      sync.current = async () => {};
       void page.evaluate(disposeExpression).catch(() => {});
     };
   }, [page]);
-  useEffect(() => sync.current(), [page, url, update]);
+  useEffect(() => void sync.current(), [page, url, update]);
 
   if (!page) return null;
   const toggle = () => page.evaluate(toggleAreaExpression).then((on) => setPicking(on === true), () => {});
