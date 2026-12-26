@@ -45,7 +45,8 @@ it("keeps the same file in two threads apart", () => {
 
 it("looks for a file in a long diff, of which bb renders only a part", () => {
   const files = (...paths: string[]) => paths.map((path) => `<div data-index="0"><i aria-label="Copy path for ${path}"></i><button aria-label="Expand ${path}"></button></div>`).join("");
-  document.body.innerHTML = `<div id="list" style="overflow-y: auto"><div>${files("a.ts", "b.ts")}</div></div>`;
+  const chat = `<div style="overflow-y: auto"><i aria-label="Copy path for a.ts"></i></div>`;
+  document.body.innerHTML = `${chat}<div id="list" style="overflow-y: auto"><div>${files("a.ts", "b.ts")}</div></div>`;
   const list = document.getElementById("list")!;
   Object.defineProperty(list, "clientHeight", { value: 100 });
   Object.defineProperty(list, "scrollHeight", { value: 250 });

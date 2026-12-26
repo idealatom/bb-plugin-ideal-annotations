@@ -343,6 +343,12 @@ describe("marked text", () => {
     expect([marked(), strong()]).toEqual([["a"], ["Postgres"]]);
     document.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     expect([marked(), strong()]).toEqual([[], []]);
+    // A press on the buttons can change the reply, and with it the color.
+    annotator.reveal(mark("1", "Postgres", "green"));
+    annotator.layer.host.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, composed: true }));
+    annotator.setMarks([mark("1", "Postgres", "red")]);
+    expect([...highlights.get("ideal-annotations-red")!].map(String)).toEqual(["Postgres"]);
+    expect(highlights.has("ideal-annotations-green")).toBe(false);
   });
 
   it("is found by its line in a source file, of which bb renders only a part", () => {

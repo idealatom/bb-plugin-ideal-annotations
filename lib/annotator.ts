@@ -811,11 +811,11 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   function onPointerDown(event: PointerEvent) {
+    if (shown) reveal(null);
     if (event.composedPath().includes(layer)) return;
     lastNode = nodeAt(event);
     pressed = true;
     hide();
-    if (shown) reveal(null);
   }
 
   function onPointerUp({ clientX, clientY }: PointerEvent) {

@@ -156,7 +156,8 @@ export function openDiff(path: string) {
   const expand = button(EXPAND_DIFF_LABEL);
   if (expand) return expand.click();
   if (button(DIFF_PATH_LABEL)) return;
-  let list = document.querySelector(DIFF_PATH)?.parentElement;
+  // An edited file in a chat has the same header.
+  let list = document.querySelector(`${DIFF} ${DIFF_PATH}`)?.parentElement;
   while (list && getComputedStyle(list).overflowY !== "auto") list = list.parentElement;
   if (!list) return;
   const atEnd = list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
