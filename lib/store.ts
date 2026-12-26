@@ -58,6 +58,15 @@ export function useAnnotations(ids: string[]): Annotation[] {
   );
 }
 
+/** One annotation, or null when it is gone. */
+export function useFind() {
+  const rpc = useRpc<typeof rpcContract>();
+  return async (id: string): Promise<Annotation | null> => {
+    if (!known.has(id)) put((await rpc.call("get", { ids: [id] })).annotations);
+    return known.get(id) ?? null;
+  };
+}
+
 function useLoadReplies() {
   const rpc = useRpc<typeof rpcContract>();
   return useCallback(() => {
@@ -134,6 +143,23 @@ export function useSaveReplies() {
     changed();
     return true;
   };
+}
+
+/** The annotation that the tab with its page has to show. */
+let onPage: Annotation | null = null;
+export const useShownOnPage = () => useSyncExternalStore(subscribe, () => onPage);
+
+/** Asks the Browser tab with the annotation's page to show it, until it did or this is stopped. */
+export function showOnPage(annotation: Annotation) {
+  onPage = annotation;
+  changed();
+  const isShown = () => onPage !== annotation;
+  return { isShown, stop: () => void (isShown() || donePage(annotation)) };
+}
+export function donePage(annotation: Annotation) {
+  if (onPage !== annotation) return;
+  onPage = null;
+  changed();
 }
 
 const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map((byte) => byte.toString(16).padStart(2, "0")).join("");

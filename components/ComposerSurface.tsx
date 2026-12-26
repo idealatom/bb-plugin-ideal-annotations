@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import {
   experimental_useAppPanel as useAppPanel,
   experimental_usePanelTabs as usePanelTabs,
+  useBbNavigate,
   useComposer,
 } from "@get-bb/plugin-sdk/app";
 import { registerSurface, type Surface } from "@/lib/app-host";
@@ -12,12 +13,13 @@ export function ComposerSurface() {
   const composer = useComposer();
   const panel = useAppPanel();
   const tabs = usePanelTabs();
+  const navigate = useBbNavigate();
   const surface = useRef<Surface>(null);
 
   useEffect(() => {
-    surface.current = { marker: marker.current!, composer, panel, tabs };
+    surface.current = { marker: marker.current!, composer, panel, tabs, navigate };
     return registerSurface(surface.current);
-  }, [composer, panel, tabs]);
+  }, [composer, panel, tabs, navigate]);
 
   return <span ref={marker} hidden />;
 }

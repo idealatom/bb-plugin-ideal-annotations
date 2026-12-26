@@ -68,6 +68,9 @@ it("hands over the images of a comment, and says which is the screenshot", async
 it("reads annotations saved before there were images", async () => {
   const { images: _, ...old } = annotation;
   expect(annotationSchema.parse(old)).toEqual(annotation);
+  // Nor did a diff say which tab it was in.
+  const source = { kind: "diff", path: "a.ts" };
+  expect(annotationSchema.parse({ ...old, source }).source).toEqual({ ...source, tab: "Diff" });
 });
 
 it("gives back what was saved and skips unknown ids", async () => {

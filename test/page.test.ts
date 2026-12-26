@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createPageCard } from "../lib/page-card";
-import { disposeExpression, installedExpression, installExpression, updateExpression } from "../lib/page";
+import { disposeExpression, installedExpression, installExpression, showExpression, updateExpression } from "../lib/page";
 import { COLORS } from "../lib/replies";
 import type { ShownImage } from "../lib/types";
 
@@ -44,6 +44,57 @@ it("runs in a page with nothing but the page's own globals", () => {
   expect(layer.isConnected && layer.style.getPropertyValue("--surface")).toBe("#fff");
   evaluate(disposeExpression);
   expect(document.documentElement.innerHTML).toBe(before);
+});
+
+it("shows where an annotation is from, once the page is the right one and has it", () => {
+  const evaluate = (expression: string) => new Function("bb", `return ${expression}`)({ postMessage() {} });
+  const scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  vi.stubGlobal("scrollTo", scrolled);
+  const url = location.href;
+  const show = (origin: Partial<Parameters<typeof showExpression>[0]>) => evaluate(showExpression({ url, mark, area: null, ...origin }));
+  document.body.innerHTML = "<p id=a>Loading</p>";
+  expect(show({})).toBe(false);
+  evaluate(installExpression(options));
+  evaluate(updateExpression({ theme, replies: [], marks: [], sideChat: false }));
+  expect(show({})).toBe(false);
+  document.querySelector("#a")!.textContent = "Use Kafka";
+  expect(show({ url: "https://a.dev/" })).toBe(false);
+  expect(scrolled).not.toHaveBeenCalled();
+  expect(show({})).toBe(true);
+  expect(document.querySelector("#a")!.hasAttribute("data-ideal-annotations-line")).toBe(true);
+  // A screenshot has an area instead of a quote.
+  expect(show({ mark: { ...mark, quote: "" }, area: { x: 0, y: 900, width: 10, height: 10 } })).toBe(true);
+  expect(scrolled).toHaveBeenCalledTimes(2);
+  evaluate(disposeExpression);
+});
+
+// bb drops a message that is not JSON without a word.
+it("sends bb nothing that JSON cannot say", () => {
+  vi.useFakeTimers();
+  const roots: ShadowRoot[] = [];
+  const attach = Element.prototype.attachShadow;
+  vi.spyOn(Element.prototype, "attachShadow").mockImplementation(function (this: Element, init) {
+    roots.push(attach.call(this, init));
+    return roots.at(-1)!;
+  });
+  const postMessage = vi.fn();
+  const evaluate = (expression: string) => new Function("bb", `return ${expression}`)({ postMessage });
+  Range.prototype.getClientRects = () => [{ left: 0, right: 100, top: 0, bottom: 20, width: 100, height: 20 }] as unknown as DOMRectList;
+  document.body.innerHTML = "<p id=a>Use Kafka</p>";
+  // Only a browser makes trusted events.
+  evaluate(installExpression(options).replace("trustedOnly: true", "trustedOnly: false"));
+  evaluate(updateExpression({ theme, replies: [{ name: "Agree", color: "green", icon: [] }], marks: [], sideChat: false }));
+  getSelection()!.selectAllChildren(document.querySelector("#a")!);
+  document.dispatchEvent(new MouseEvent("pointerup", { clientX: 10, clientY: 10 }));
+  vi.runAllTimers();
+  roots.map((root) => root.querySelector<HTMLElement>(".bar button")).find(Boolean)!.click();
+  expect(postMessage).toHaveBeenCalledTimes(1);
+  const [message] = postMessage.mock.calls[0]!;
+  expect(message).toMatchObject({ action: { kind: "reply", name: "Agree" }, passage: { quote: "Use Kafka" } });
+  expect(message).toStrictEqual(JSON.parse(JSON.stringify(message)));
+  evaluate(disposeExpression);
+  vi.useRealTimers();
 });
 
 it("waits for a page that has no body yet", () => {

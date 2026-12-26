@@ -273,6 +273,9 @@ export function createAnnotator(host: AnnotatorHost) {
   let marks: Mark[] = [];
   /** The mark under the pointer, which a click acts on. */
   let hovered: string | null = null;
+  /** The annotation the user asked to see, until the next press. It need not be an attached one. */
+  let shown: Mark | null = null;
+  const isLit = (id: string) => id === hovered || id === shown?.id;
   const painted = new Map<string, Range[]>();
   let strips: Strip[] = [];
   const lines = new Set<HTMLElement>();
@@ -307,7 +310,8 @@ export function createAnnotator(host: AnnotatorHost) {
     painted.clear();
     strips = [];
     const byRegion = new Map<string, Mark[]>();
-    for (const mark of marks) byRegion.set(mark.region, [...(byRegion.get(mark.region) ?? []), mark]);
+    const all = shown && !marks.some(({ id }) => id === shown!.id) ? [...marks, shown] : marks;
+    for (const mark of all) byRegion.set(mark.region, [...(byRegion.get(mark.region) ?? []), mark]);
     const words = new Map<string, Range[]>();
     for (const [region, group] of byRegion) {
       for (const root of host.rootsOf(region)) {
@@ -330,7 +334,7 @@ export function createAnnotator(host: AnnotatorHost) {
     refresh();
   }
 
-  const tintOf = ({ id }: Strip) => (id === hovered ? HOVERED_TINT : TINT);
+  const tintOf = ({ id }: Strip) => (isLit(id) ? HOVERED_TINT : TINT);
 
   function outsetOf(line: HTMLElement): number {
     if (line.tagName === "TR" || parseFloat(getComputedStyle(line).paddingLeft) >= ROOMY) return 0;
@@ -413,9 +417,9 @@ export function createAnnotator(host: AnnotatorHost) {
     refresh();
   });
 
-  /** Marked words get their color twice under the pointer; for a marked line `tintOf` does it. */
+  /** Marked words get their color twice under the pointer, or when shown; for a marked line `tintOf` does it. */
   function paintHovered() {
-    const words = strips.filter(({ id, whole }) => id === hovered && !whole);
+    const words = strips.filter(({ id, whole }) => isLit(id) && !whole);
     for (const color of Object.keys(RGB)) {
       highlight(hoveredName(color), words.filter((strip) => strip.color === color).map(({ range }) => range));
     }
@@ -426,6 +430,13 @@ export function createAnnotator(host: AnnotatorHost) {
     hovered = id;
     paintLines();
     paintHovered();
+  }
+
+  /** Marks an annotation, stronger than the others, until the next press; returns where it is, when it is on screen. */
+  function reveal(mark: Mark | null): Range | null {
+    shown = mark;
+    paint();
+    return (mark && painted.get(mark.id)?.[0]) ?? null;
   }
 
   function paintHeld() {
@@ -798,6 +809,7 @@ export function createAnnotator(host: AnnotatorHost) {
     lastNode = nodeAt(event);
     pressed = true;
     hide();
+    if (shown) reveal(null);
   }
 
   function onPointerUp({ clientX, clientY }: PointerEvent) {
@@ -834,7 +846,7 @@ export function createAnnotator(host: AnnotatorHost) {
 
   const observer = new MutationObserver(() => {
     lastLine = null;
-    if (marks.length === 0 && !target) return;
+    if (marks.length === 0 && !shown && !target) return;
     if (paintTimer !== undefined) return;
     paintTimer = setTimeout(() => {
       paintTimer = undefined;
@@ -889,6 +901,7 @@ export function createAnnotator(host: AnnotatorHost) {
       if (held) hide();
       paintHeld();
     },
+    reveal,
     /** Where an attached annotation is on screen. */
     rangeOfMark: (id: string): Range | null => painted.get(id)?.[0] ?? null,
     dispose() {

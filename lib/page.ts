@@ -8,12 +8,15 @@ import type { Area, Image, Mark, ReplyButton, ShownImage, Target, Theme } from "
 
 type PageOptions = Pick<AnnotatorHost, "colors" | "comment" | "sideChat" | "maxQuote"> & Pick<PageCardHost, "imageIcon" | "maxImages">;
 type PageState = { theme: Theme; replies: ReplyButton[]; marks: Mark[]; sideChat: boolean };
+/** What to show in a page: a passage, or the area a screenshot is of. */
+type PageOrigin = { url: string; mark: Mark; area: Area | null };
 type PageAction = Extract<PageMessage, { action: unknown }>;
 /** An image that was asked for, or whether a comment was saved. */
 type Answer = ShownImage | boolean | null;
 type PageHandle = {
   update(state: string): true;
   toggleArea(): boolean;
+  show(state: string): boolean;
   file(request: number): Promise<PageFile>;
   answer(request: number, answer: Answer): void;
   dispose(): void;
@@ -37,11 +40,12 @@ function runInPage(
   if (!document.body) return false;
 
   const page = () => ({ url: location.href.split("#")[0]!, title: document.title });
-  const actionOn = (target: Target | null, action: PageAction["action"]): PageAction => ({
+  const actionOn = (target: Target | null, action: PageAction["action"], area?: Area): PageAction => ({
     id: target?.id ?? null,
     passage: target && { quote: target.passage.quote, occurrence: target.passage.occurrence },
     context: target && target.context,
-    page: page(),
+    // bb drops a message with an undefined value in it.
+    page: { ...page(), ...(area && { area }) },
     action,
   });
   const post = (target: Target, action: PageAction["action"]) => bb.postMessage(actionOn(target, action));
@@ -55,8 +59,8 @@ function runInPage(
       bb.postMessage(message(requests));
     });
   const ask = (ask: PageRequest["ask"], file?: File) => send((request) => ({ request, ask }), file) as Promise<ShownImage | null>;
-  const save = (target: Target | null, text: string, images: Image[]) =>
-    send((request) => ({ ...actionOn(target, { kind: "comment", text, images }), request })) as Promise<boolean>;
+  const save = (target: Target | null, text: string, images: Image[], area?: Area) =>
+    send((request) => ({ ...actionOn(target, { kind: "comment", text, images }, area), request })) as Promise<boolean>;
 
   let marks: Mark[] = [];
   let sideChat = false;
@@ -104,27 +108,50 @@ function runInPage(
     annotator.hold(target.range);
   }
 
+  /** A frame around a part of the whole page; `place` keeps it there. */
+  function frameOf({ x, y, width, height }: Area) {
+    const frame = document.createElement("div");
+    frame.style.cssText = `position:fixed;box-sizing:border-box;border:2px solid rgb(${options.colors[options.comment.color]})`;
+    const place = () => {
+      const [left, top] = [x - scrollX, y - scrollY];
+      Object.assign(frame.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+      return { left, top, bottom: top + height };
+    };
+    return { frame, place };
+  }
+
+  let unframe = () => {};
+  /** Frames the area a screenshot is of, until the next press. */
+  function showArea(area: Area) {
+    unframe();
+    const stop = new AbortController();
+    const { frame, place } = frameOf(area);
+    unframe = () => {
+      stop.abort();
+      frame.remove();
+    };
+    document.addEventListener("pointerdown", unframe, { capture: true, signal: stop.signal });
+    document.addEventListener("scroll", place, { capture: true, passive: true, signal: stop.signal });
+    scrollTo({ left: 0, top: area.y - Math.max(0, innerHeight - area.height) / 2, behavior: "instant" });
+    place();
+    annotator.layer.prepend(frame);
+  }
+
   let stopPicking: (() => void) | null = null;
   async function capture({ x, y, width, height }: Area) {
     // The page without the picker has to be on screen first.
     await new Promise((painted) => requestAnimationFrame(() => requestAnimationFrame(painted)));
-    const [fromLeft, fromTop] = [x + scrollX, y + scrollY];
+    const area = { x: x + scrollX, y: y + scrollY, width, height };
     const shown = await ask({ kind: "capture", area: { x, y, width, height }, viewport: innerWidth });
     if (!shown) return;
-    const frame = document.createElement("div");
-    frame.style.cssText = `position:fixed;box-sizing:border-box;border:2px solid rgb(${options.colors[options.comment.color]})`;
-    const anchor = () => {
-      const [left, top] = [fromLeft - scrollX, fromTop - scrollY];
-      Object.assign(frame.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
-      return { left, top, bottom: top + height };
-    };
+    const { frame, place } = frameOf(area);
     card.open({
-      anchor,
+      anchor: place,
       text: "",
       images: [],
       screenshot: shown,
       saved: false,
-      onSave: (text, images) => save(null, text, images),
+      onSave: (text, images) => save(null, text, images, area),
       onDelete: () => {},
       onClose: () => frame.remove(),
     });
@@ -155,6 +182,16 @@ function runInPage(
       });
       return true;
     },
+    /** Shows where an annotation is from; false while the page is another one, or has no such text yet. */
+    show(state) {
+      const { url, mark, area } = JSON.parse(state) as PageOrigin;
+      if (page().url !== url) return false;
+      if (area) showArea(area);
+      if (!mark.quote) return true;
+      const range = annotator.reveal(mark);
+      range?.startContainer.parentElement!.scrollIntoView({ block: "center", behavior: "instant" });
+      return range !== null;
+    },
     file(request) {
       const file = asked.get(request)!.file!;
       return new Promise((resolve, reject) => {
@@ -170,6 +207,7 @@ function runInPage(
     },
     dispose() {
       stopPicking?.();
+      unframe();
       card.dispose();
       annotator.dispose();
       delete scope.__idealAnnotations;
@@ -188,6 +226,9 @@ export const installedExpression = "!!globalThis.__idealAnnotations";
 /** Evaluates to false when the page has no annotator. */
 export const updateExpression = (state: PageState) =>
   `globalThis.__idealAnnotations?.update(${JSON.stringify(JSON.stringify(state))}) ?? false`;
+
+export const showExpression = (origin: PageOrigin) =>
+  `globalThis.__idealAnnotations?.show(${JSON.stringify(JSON.stringify(origin))}) ?? false`;
 
 export const toggleAreaExpression = "globalThis.__idealAnnotations?.toggleArea() ?? false";
 

@@ -28,8 +28,9 @@ export const PILL_ICONS: { id: string; paths: string[] }[] = [
 /** The cross and the space around it, at the right end of a pill. */
 const CROSS_WIDTH = 20;
 const CROSS = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E")`;
+const PILL = `[data-prompt-mention-resource*='"pluginId":"${__BB_PLUGIN_ID__}"']`;
 /** In a message box; a sent message keeps its pills. */
-const REMOVABLE = `[contenteditable="true"] [data-prompt-mention-resource*='"pluginId":"${__BB_PLUGIN_ID__}"']`;
+const REMOVABLE = `[contenteditable="true"] ${PILL}`;
 
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
@@ -39,7 +40,7 @@ sheet.replaceSync(`
       ${pill} { background-color: rgb(${COLORS[color]} / 0.08) !important; border-color: rgb(${COLORS[color]} / 0.16) !important }
       ${pill} svg { color: color-mix(in oklab, rgb(${COLORS[color]}) 60%, var(--muted-foreground)) }`;
   }).join("")}
-  ${REMOVABLE} { cursor: pointer }
+  ${PILL} { cursor: pointer }
   ${REMOVABLE}::after {
     content: ""; flex: none; align-self: center; width: 11px; height: 11px; margin-left: 2px;
     background: currentColor; mask: ${CROSS} center / contain no-repeat; opacity: 0.45;

@@ -21,6 +21,8 @@ const imageSchema = z.object({ projectId: z.string().min(1), path: z.string().mi
 /** See `Context`. Annotations saved by the first builds have none. */
 const contextSchema = z.object({ before: z.string().max(500), after: z.string().max(500) }).nullable().default(null);
 
+const areaSchema = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
+
 /** Where a passage was annotated. */
 const sourceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("message") }),
@@ -29,11 +31,12 @@ const sourceSchema = z.discriminatedUnion("kind", [
     path: z.string().min(1).max(4096),
     lines: z.tuple([z.number().int(), z.number().int()]).optional(),
   }),
-  z.object({ kind: z.literal("diff"), path: z.string().min(1).max(4096) }),
+  /** `tab`: the title of the tab the diff was in. */
+  z.object({ kind: z.literal("diff"), path: z.string().min(1).max(4096), tab: z.string().max(500).default("Diff") }),
   z.object({ kind: z.literal("tab"), title: z.string().max(500) }),
   z.object({ kind: z.literal("page"), url: z.string().max(8192), title: z.string().max(500) }),
   /** Part of a page as a picture, which is the annotation's first image; there is no quote. */
-  z.object({ kind: z.literal("screenshot"), url: z.string().max(8192), title: z.string().max(500) }),
+  z.object({ kind: z.literal("screenshot"), url: z.string().max(8192), title: z.string().max(500), area: areaSchema.optional() }),
 ]);
 export type Source = z.infer<typeof sourceSchema>;
 
@@ -68,8 +71,6 @@ export const hasComment = ({ comment, images }: Pick<Annotation, "comment" | "im
 export const excerptSchema = annotationSchema.pick({ quote: true, context: true, source: true });
 export type Excerpt = z.infer<typeof excerptSchema>;
 
-const areaSchema = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
-
 /** What the script in a Browser page needs from bb: an image, answered with a `ShownImage`. */
 const pageRequestSchema = z.object({
   request: z.number().int(),
@@ -90,7 +91,12 @@ const pageActionSchema = z.object({
   /** Null for a screenshot. */
   passage: passageSchema.nullable(),
   context: contextSchema,
-  page: z.object({ url: z.string().max(8192), title: z.string().transform((title) => title.slice(0, 500)) }),
+  page: z.object({
+    url: z.string().max(8192),
+    title: z.string().transform((title) => title.slice(0, 500)),
+    /** For a screenshot: the part of the page it is of, from the top left of the whole page. */
+    area: areaSchema.optional(),
+  }),
   /** The name of the quick reply that was pressed, or the comment that was saved. */
   action: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("reply"), name: z.string() }),

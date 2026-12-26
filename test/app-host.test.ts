@@ -16,7 +16,7 @@ afterEach(() => {
 function composer(key: string) {
   const composer = { key, scope: { kind: "thread", threadId: key } } as Surface["composer"];
   const tabs = { open: true, selectedKey: null, tabs: [] };
-  cleanup.push(registerSurface({ marker: document.getElementById(key)!, composer, panel: {} as Surface["panel"], tabs }));
+  cleanup.push(registerSurface({ marker: document.getElementById(key)!, composer, panel: {} as Surface["panel"], navigate: {} as Surface["navigate"], tabs }));
   return composer;
 }
 const file = (id: string) =>
@@ -28,6 +28,8 @@ it("finds what bb shows, and leaves Browser pages to their own annotator", () =>
   expect(rootsOf(regionFor(one, "message m1"))).toHaveLength(1);
   expect(rootsOf(regionFor(one, "message m2"))).toEqual([]);
   expect(rootsOf(regionFor(one, PAGE_REGION))).toEqual([]);
+  // A message is only in one place, whichever message box asks for it.
+  expect(rootsOf("message m1")).toHaveLength(1);
 });
 
 it("keeps the same file in two threads apart", () => {

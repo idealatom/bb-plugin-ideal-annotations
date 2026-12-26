@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { experimental_showErrorToast as showErrorToast, useComposers, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { createAnnotator, type Annotator } from "@/lib/annotator";
-import { regionFor, regionOf, reveal, rootsOf, sourceOf, storedRegion, surfaceOf } from "@/lib/app-host";
+import { regionFor, regionOf, rootsOf, sourceOf, storedRegion, surfaceOf } from "@/lib/app-host";
 import { attachedIds } from "@/lib/draft";
 import { COMMENT_ICON, SIDE_CHAT_ICON } from "@/lib/icons";
 import { useImages } from "@/lib/images";
+import { useOrigin } from "@/lib/origin";
 import { isOnCross, stylePills } from "@/lib/pills";
 import { buttonOf, COLORS, COMMENT_COLOR } from "@/lib/replies";
 import { hasComment, MAX_QUOTE, MENTION_PROVIDER, type Annotation } from "@/lib/schema";
 import { inSelectionMenu, keepSelectionMenuAtPointer, showSelectionMenu } from "@/lib/selection-menu";
 import { threadOf, useSideChat } from "@/lib/side-chat";
-import { annotationFor, markOf, showTooLong, useAnnotations, useChange, useQuickReplies, useSync } from "@/lib/store";
+import { annotationFor, markOf, showTooLong, useAnnotations, useChange, useFind, useQuickReplies, useSync } from "@/lib/store";
 import type { Target } from "@/lib/types";
 import { CommentCard } from "./CommentCard";
 import { PillTooltip } from "./PillTooltip";
@@ -51,6 +52,8 @@ export function AppAnnotations() {
   const replies = useQuickReplies();
   const change = useChange();
   const askSideChat = useSideChat();
+  const find = useFind();
+  const showOrigin = useOrigin();
   const images = useImages();
   const annotator = useRef<Annotator>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -101,7 +104,7 @@ export function AppAnnotations() {
 
   // The annotator and the listeners live as long as the window; they reach
   // the current render through this.
-  const current = { replies, openCard, openSideChat, forTarget, change, focus, attached, composerOf, editing };
+  const current = { replies, openCard, openSideChat, forTarget, change, focus, composerOf, editing, closeCard, find, showOrigin };
   const latest = useRef(current);
   latest.current = current;
 
@@ -160,24 +163,27 @@ export function AppAnnotations() {
       event.preventDefault();
       event.stopPropagation();
     };
-    const onPillClick = (event: MouseEvent) => {
+    const onPillClick = async (event: MouseEvent) => {
       const hit = pillId(event.target);
-      const annotation = hit && latest.current.attached.find(({ id }) => id === hit.id);
-      if (!annotation || !hit.pill.closest("[contenteditable='true']")) return;
-      const composer = latest.current.composerOf(hit.pill, hit.id);
-      if (!composer) return;
+      const surface = hit && surfaceOf(hit.pill);
+      if (!surface) return;
       event.preventDefault();
-      if (isOnCross(hit.pill, event)) {
-        setHovered(null);
-        return latest.current.change.remove(composer, annotation);
-      }
-      const range = created.rangeOfMark(annotation.id);
-      if (range) reveal(range);
+      const { id, pill } = hit;
+      const cross = isOnCross(pill, event);
       setHovered(null);
+      const annotation = await latest.current.find(id);
+      if (!annotation) return showErrorToast({ error: null, fallbackMessage: "This annotation is gone" });
+      // A sent message keeps its pills as they are.
+      const composer = pill.closest("[contenteditable='true']") && latest.current.composerOf(pill, id);
+      if (composer && cross) return latest.current.change.remove(composer, annotation);
       // A quick reply has nothing to edit.
-      if (!hasComment(annotation)) return;
-      created.hold(range);
-      setEditing({ annotation, attached: true, composer, anchor: () => hit.pill.getBoundingClientRect() });
+      const edits = composer && hasComment(annotation);
+      if (edits) setEditing({ annotation, attached: true, composer, anchor: () => pill.getBoundingClientRect() });
+      const range = await latest.current.showOrigin(created, surface, annotation);
+      if (!edits || latest.current.editing?.annotation.id !== id) return;
+      if (pill.isConnected) created.hold(range);
+      // The annotation is from another thread, which is on screen now instead of this message box.
+      else latest.current.closeCard();
     };
     const onPointerOver = (event: PointerEvent) => {
       const next = pillId(event.target);

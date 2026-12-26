@@ -68,7 +68,8 @@ On a phone there is nothing to hover: select text in a chat and use bb's menu.
 
 - Press another reply to replace the first one.
 - To take a quick reply back, click the marked text or the cross on its pill.
-- To see what a pill says, hover it. To find its passage, click it.
+- To see what a pill says, hover it.
+- To see where it is from, click it, also in a message you already sent. bb goes to the message, file, diff or web page and marks the passage until your next click.
 - Undo in the message box brings a removed pill back.
 
 ## What the agent gets
@@ -99,6 +100,7 @@ The exact quote, where it is from (this conversation, file and lines, diff, or p
 - `lib/page.ts` and `lib/page-card.ts` are the script and the comment form inside a Browser page.
 - `lib/images.ts` uploads images as attachments of the project and takes the screenshots.
 - `lib/pills.ts` gives a pill its icon, color and cross.
+- `lib/origin.ts` takes you from a pill to its passage: it opens the place and waits until the text is there.
 - `server.ts` stores the annotations and turns each pill into context for the agent when the message is sent.
 
 </details>

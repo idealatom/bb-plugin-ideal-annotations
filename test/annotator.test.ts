@@ -335,6 +335,16 @@ describe("marked text", () => {
     expect(onRemove).toHaveBeenCalledTimes(1);
   });
 
+  it("is shown on request until the next press, also when it is not in the message box", () => {
+    render("<p id=a>Use Postgres for the queue</p>");
+    const strong = () => [...(highlights.get("ideal-annotations-green-hovered") ?? [])].map(String);
+    expect(annotator.reveal(mark("sent", "Kafka", "green"))).toBeNull();
+    expect(String(annotator.reveal(mark("sent", "Postgres", "green")))).toBe("Postgres");
+    expect([marked(), strong()]).toEqual([["a"], ["Postgres"]]);
+    document.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect([marked(), strong()]).toEqual([[], []]);
+  });
+
   it("is the same annotation when it is selected again", () => {
     render("<p id=a>Use Postgres</p>");
     annotator.setMarks([{ ...mark("1", "Use Postgres", "green"), reply: "Agree" }]);

@@ -2,7 +2,7 @@
 // to. bb has no API for the text of a reply or an open file, so this reads its
 // DOM (seen on bb 0.52). If bb changes a marker below, the buttons stop
 // appearing there and nothing else breaks.
-import type { ExperimentalPanelController, ExperimentalPanelTabs, PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import type { BbNavigate, ExperimentalPanelController, ExperimentalPanelTabs, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import type { Source } from "./schema";
 import { threadOf } from "./side-chat";
 import { sideChatRuns } from "./store";
@@ -15,6 +15,7 @@ const FILE_PATH = '[aria-label="Copy file path"]';
 const DIFF = "[data-index]";
 const DIFF_PATH_LABEL = "Copy path for ";
 const DIFF_PATH = `[aria-label^="${DIFF_PATH_LABEL}"]`;
+const EXPAND_DIFF_LABEL = "Expand ";
 const CODE = "diffs-container";
 const SIDE_PANEL = '[data-panel-id$="secondary-panel"]';
 const PANE = "[data-split-pane-id]";
@@ -25,6 +26,7 @@ export type Surface = {
   composer: PluginComposerApi;
   panel: ExperimentalPanelController;
   tabs: ExperimentalPanelTabs;
+  navigate: BbNavigate;
 };
 const surfaces = new Set<Surface>();
 
@@ -72,15 +74,20 @@ function placeOf(node: Node): Place | null {
   if (path) return { source: { kind: "file", path }, container: file };
   const diff = element.closest(DIFF);
   const diffed = diff && diffPath(diff);
-  if (diffed) return { source: { kind: "diff", path: diffed }, container: diff };
+  if (diffed) return { source: { kind: "diff", path: diffed, tab: selectedTab(diff)?.title ?? "" }, container: diff };
 
   const panel = element.closest(SIDE_PANEL);
-  const tabs = panel && surfaceOf(panel)?.tabs;
-  const tab = tabs?.tabs.find(({ key }) => key === tabs.selectedKey);
+  const tab = panel && selectedTab(panel);
   if (panel && (tab?.detail.kind === "file" || tab?.detail.kind === "plugin")) {
     return { source: { kind: "tab", title: tab.title }, container: panel };
   }
   return null;
+}
+
+/** The tab a side panel shows. */
+function selectedTab(node: Node) {
+  const tabs = surfaceOf(node)?.tabs;
+  return tabs?.tabs.find(({ key }) => key === tabs.selectedKey);
 }
 
 /** bb pads paths with invisible direction marks. */
@@ -121,6 +128,7 @@ export function regionOf(node: Node): Region | null {
   };
 }
 
+/** A region without a composer is looked for everywhere. */
 export function rootsOf(region: string): (Element | ShadowRoot)[] {
   const stored = storedRegion(region);
   const [kind] = stored.split(" ", 1);
@@ -131,18 +139,20 @@ export function rootsOf(region: string): (Element | ShadowRoot)[] {
     file: () => all(FILE).filter((file) => filePath(file) === name),
     diff: () => all(DIFF).filter((diff) => diffPath(diff) === name),
     tab: () =>
-      all(SIDE_PANEL).filter((panel) => {
-        const tabs = surfaceOf(panel)?.tabs;
-        return tabs?.tabs.find(({ key }) => key === tabs.selectedKey)?.title === name;
-      }),
+      all(SIDE_PANEL).filter((panel) => selectedTab(panel)?.title === name),
     // A page in the Browser has its own annotator.
     page: () => [],
   }[kind as "message" | "file" | "diff" | "tab" | "page"]();
   const own = containers.filter((container) => {
     const surface = surfaceOf(container);
-    return surface && regionFor(surface.composer, stored) === region;
+    return region === stored || (surface && regionFor(surface.composer, stored) === region);
   });
   return [...new Set(own.map(textRoot))];
+}
+
+/** Unfolds a file in the diff on screen. */
+export function openDiff(path: string) {
+  document.querySelector<HTMLElement>(`${DIFF} [aria-label="${CSS.escape(EXPAND_DIFF_LABEL + path)}"]`)?.click();
 }
 
 /** Where a range was annotated, for the agent. */
@@ -156,10 +166,22 @@ export function sourceOf(range: Range): Source {
   return first && last ? { ...source, lines: [first, last] } : source;
 }
 
-/** Scrolls an annotated passage into view. */
-export function reveal(range: Range) {
+/** The scrolling area of a chat. bb pins it to its end and undoes scrolls that follow no user input. */
+function chatToScroll(element: Element | null) {
+  const chat = element?.closest("[data-page-scroll-viewport]");
+  chat?.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+  return chat;
+}
+
+/** Scrolls a passage into view. */
+export function scrollTo(range: Range) {
   const element = range.startContainer.parentElement;
-  // bb pins the chat to its end and undoes scrolls that follow no user input.
-  element?.closest("[data-page-scroll-viewport]")?.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+  chatToScroll(element);
   element?.scrollIntoView({ block: "center", behavior: "instant" });
+}
+
+/** Scrolls a chat one screen up: bb loads only the messages around the screen. */
+export function scrollChatUp(threadId: string) {
+  const chat = chatToScroll(document.querySelector(`[data-timeline-row-id^="${CSS.escape(threadId)}:"]`));
+  chat?.scrollBy({ top: -chat.clientHeight, behavior: "instant" });
 }
