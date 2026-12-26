@@ -58,12 +58,14 @@ export function useAnnotations(ids: string[]): Annotation[] {
   );
 }
 
-/** One annotation, or null when it is gone. */
+/** Loads one annotation. */
 export function useFind() {
   const rpc = useRpc<typeof rpcContract>();
-  return async (id: string): Promise<Annotation | null> => {
+  return async (id: string): Promise<Annotation> => {
     if (!known.has(id)) put((await rpc.call("get", { ids: [id] })).annotations);
-    return known.get(id) ?? null;
+    const annotation = known.get(id);
+    if (!annotation) throw new Error("This annotation is gone.");
+    return annotation;
   };
 }
 
@@ -145,23 +147,6 @@ export function useSaveReplies() {
   };
 }
 
-/** The annotation that the tab with its page has to show. */
-let onPage: Annotation | null = null;
-export const useShownOnPage = () => useSyncExternalStore(subscribe, () => onPage);
-
-/** Asks the Browser tab with the annotation's page to show it, until it did or this is stopped. */
-export function showOnPage(annotation: Annotation) {
-  onPage = annotation;
-  changed();
-  const isShown = () => onPage !== annotation;
-  return { isShown, stop: () => void (isShown() || donePage(annotation)) };
-}
-export function donePage(annotation: Annotation) {
-  if (onPage !== annotation) return;
-  onPage = null;
-  changed();
-}
-
 const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
 /** The annotation a button was pressed for: the one already on the passage, or a new one. */
@@ -227,7 +212,7 @@ export function useChange() {
   );
 }
 
-export const markOf = ({ id, region, quote, occurrence, reply, comment, images }: Annotation): Mark => ({
+export const markOf = ({ id, region, source, quote, occurrence, context, reply, comment, images }: Annotation): Mark => ({
   id,
   region,
   quote,
@@ -236,4 +221,5 @@ export const markOf = ({ id, region, quote, occurrence, reply, comment, images }
   reply: reply?.name ?? null,
   comment,
   images,
+  ...(source.kind === "file" && source.lines && { line: { number: source.lines[0], before: context?.before.replace(/^…/, "") ?? "" } }),
 });

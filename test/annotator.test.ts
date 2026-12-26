@@ -345,6 +345,34 @@ describe("marked text", () => {
     expect([marked(), strong()]).toEqual([[], []]);
   });
 
+  it("is found by its line in a source file, of which bb renders only a part", () => {
+    const rows = (...numbers: number[]) => numbers.map((number) => `<div data-line="${number}">${number % 10 ? "x" : "return user ?? find(user)"}</div>`).join("");
+    const secondUser = { ...mark("1", "user", "green"), occurrence: 7, line: { number: 510, before: "return user ?? find(" } };
+    const at = () => {
+      const range = annotator.reveal(secondUser);
+      return range && [range.startContainer.parentElement!.dataset.line, range.startOffset];
+    };
+    render(rows(10, 20, 30, 40));
+    expect(at()).toBeNull();
+    document.body.innerHTML = rows(480, 490, 500, 505, 510, 520);
+    expect(at()).toEqual(["510", 20]);
+    // Edits have moved it.
+    document.body.innerHTML = rows(480, 509, 510).replaceAll("510", "511").replaceAll("509", "510");
+    expect(at()).toEqual(["511", 20]);
+    // A preview has no line numbers.
+    document.body.innerHTML = "<p id=a>user, user</p>";
+    expect(annotator.reveal({ ...secondUser, occurrence: 1 })!.startOffset).toBe(6);
+  });
+
+  it("does not take a repeat elsewhere in a source file for the marked one", () => {
+    render('<div id=a data-line="1">find</div><div id=b data-line="2">find</div>');
+    annotator.setMarks([{ ...mark("1", "find", "green"), line: { number: 2, before: "" } }]);
+    getSelection()!.selectAllChildren(document.querySelector("#a")!);
+    expect(selected()).toMatchObject({ id: null, passage: { occurrence: 0 } });
+    getSelection()!.selectAllChildren(document.querySelector("#b")!);
+    expect(selected()).toMatchObject({ id: "1" });
+  });
+
   it("is the same annotation when it is selected again", () => {
     render("<p id=a>Use Postgres</p>");
     annotator.setMarks([{ ...mark("1", "Use Postgres", "green"), reply: "Agree" }]);

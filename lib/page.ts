@@ -1,6 +1,7 @@
 // The annotator inside a page of bb's Browser. It runs in bb's isolated world
 // for the tab: page scripts share the DOM but cannot reach this code or
 // `bb.postMessage`, and only real clicks and keys count.
+import type { ExperimentalPluginBrowserPage } from "@get-bb/plugin-sdk/app";
 import { createAnnotator, type AnnotatorHost } from "./annotator";
 import { createPageCard, pickArea, type PageCardHost } from "./page-card";
 import type { PageMessage, PageRequest } from "./schema";
@@ -23,6 +24,9 @@ type PageHandle = {
 };
 /** A file as it leaves the page: its bytes as a data URL. */
 type PageFile = { name: string; type: string; data: string };
+
+/** The Browser pages on screen. */
+export const pages = new Set<ExperimentalPluginBrowserPage>();
 
 /** Marks in a page all share one region: its body. */
 export const PAGE_REGION = "page";
@@ -186,9 +190,10 @@ function runInPage(
     show(state) {
       const { url, mark, area } = JSON.parse(state) as PageOrigin;
       if (page().url !== url) return false;
+      unframe();
+      const range = annotator.reveal(mark.quote ? mark : null);
       if (area) showArea(area);
       if (!mark.quote) return true;
-      const range = annotator.reveal(mark);
       range?.startContainer.parentElement!.scrollIntoView({ block: "center", behavior: "instant" });
       return range !== null;
     },

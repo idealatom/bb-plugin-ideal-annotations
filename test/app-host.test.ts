@@ -5,7 +5,7 @@ import { PAGE_REGION } from "../lib/page";
 
 // jsdom has no constructable sheets, and lib/pills.ts makes one when it loads.
 vi.hoisted(() => (globalThis.CSSStyleSheet.prototype.replaceSync = () => {}));
-const { registerSurface, regionFor, regionOf, rootsOf, storedRegion, surfaceOf } = await import("../lib/app-host");
+const { registerSurface, regionFor, regionOf, openDiff, rootsOf, storedRegion, surfaceOf } = await import("../lib/app-host");
 vi.stubGlobal("CSS", { escape: (text: string) => text });
 
 const cleanup: (() => void)[] = [];
@@ -41,6 +41,21 @@ it("keeps the same file in two threads apart", () => {
   expect(storedRegion(first!.key)).toBe(storedRegion(second!.key));
   expect(rootsOf(first!.key)).toEqual([first!.root]);
   expect(rootsOf(second!.key)).toEqual([second!.root]);
+});
+
+it("looks for a file in a long diff, of which bb renders only a part", () => {
+  const files = (...paths: string[]) => paths.map((path) => `<div data-index="0"><i aria-label="Copy path for ${path}"></i><button aria-label="Expand ${path}"></button></div>`).join("");
+  document.body.innerHTML = `<div id="list" style="overflow-y: auto"><div>${files("a.ts", "b.ts")}</div></div>`;
+  const list = document.getElementById("list")!;
+  Object.defineProperty(list, "clientHeight", { value: 100 });
+  Object.defineProperty(list, "scrollHeight", { value: 250 });
+  list.scrollTo = (({ top }: ScrollToOptions) => (list.scrollTop = Math.min(top!, 150))) as typeof list.scrollTo;
+  const steps = [1, 2, 3].map(() => (openDiff("c.ts"), list.scrollTop));
+  expect(steps).toEqual([100, 150, 0]);
+  list.firstElementChild!.innerHTML = files("c.ts");
+  const expand = vi.spyOn(list.querySelector("button")!, "click");
+  openDiff("c.ts");
+  expect([expand.mock.calls.length, list.scrollTop]).toEqual([1, 0]);
 });
 
 it("does not give a file to the side chat next to it", () => {

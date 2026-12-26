@@ -173,11 +173,19 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   /** The first and last character of a passage in the text. */
-  function locate({ quote, occurrence }: Passage, page: PageText): [first: number, last: number] | null {
+  function locate({ quote, occurrence, line }: Passage & Pick<Mark, "line">, page: PageText): [first: number, last: number] | null {
     const needle = quote.replace(/\s+/g, " ").trim();
-    let at = page.text.indexOf(needle);
-    for (let skip = occurrence; skip > 0 && at >= 0; skip--) at = page.text.indexOf(needle, at + 1);
-    return at < 0 ? null : [at, at + needle.length - 1];
+    const repeats: number[] = [];
+    for (let at = page.text.indexOf(needle); at >= 0; at = page.text.indexOf(needle, at + 1)) repeats.push(at);
+    let at = repeats[occurrence];
+    const numbers = line ? page.nodes.map((node) => Number(node.parentElement?.closest("[data-line]")?.getAttribute("data-line") ?? 0)) : [];
+    if (line && numbers.some(Boolean)) {
+      // The nearest one, as edits can have moved it.
+      const distance = (at: number) =>
+        Math.abs(numbers[page.owners[at]!]! - line.number) + (page.text.endsWith(line.before, at) ? 0 : 0.5);
+      at = numbers.includes(line.number) ? repeats.sort((a, b) => distance(a) - distance(b))[0] : undefined;
+    }
+    return at === undefined ? null : [at, at + needle.length - 1];
   }
 
   function rangeOf(page: PageText, first: number, last: number): Range {
@@ -310,7 +318,7 @@ export function createAnnotator(host: AnnotatorHost) {
     painted.clear();
     strips = [];
     const byRegion = new Map<string, Mark[]>();
-    const all = shown && !marks.some(({ id }) => id === shown!.id) ? [...marks, shown] : marks;
+    const all = shown ? [...marks.filter(({ id }) => id !== shown!.id), shown] : marks;
     for (const mark of all) byRegion.set(mark.region, [...(byRegion.get(mark.region) ?? []), mark]);
     const words = new Map<string, Range[]>();
     for (const [region, group] of byRegion) {
@@ -445,14 +453,12 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   /** The attached annotation this target stands for. */
-  function markOf({ id, region, passage }: Target): Mark | undefined {
-    return (
-      marks.find((mark) => mark.id === id) ??
-      marks.find(
-        (mark) =>
-          mark.region === region.key && mark.quote === passage.quote && mark.occurrence === passage.occurrence,
-      )
-    );
+  function markOf({ id, region, passage, range }: Target): Mark | undefined {
+    const isHere = (mark: Mark) =>
+      mark.line
+        ? painted.get(mark.id)?.some((marked) => sameRange(marked, range))
+        : mark.quote === passage.quote && mark.occurrence === passage.occurrence;
+    return marks.find((mark) => mark.id === id) ?? marks.find((mark) => mark.region === region.key && isHere(mark));
   }
 
   /** The mark at a point; marked words win over the marked line they are in. */

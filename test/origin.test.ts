@@ -19,9 +19,9 @@ const sdk = vi.hoisted(() => ({
 vi.mock("@get-bb/plugin-sdk/app", () => ({ experimental_showErrorToast: showErrorToast, useSdk: () => sdk }));
 vi.stubGlobal("CSS", { escape: (text: string) => text });
 const { useOrigin } = await import("../lib/origin");
-const { donePage } = await import("../lib/store");
+const { pages } = await import("../lib/page");
 
-const navigate = { toThread: vi.fn(), openUrl: vi.fn(), experimental_openFilePreview: vi.fn() };
+const navigate = { toThread: vi.fn(), openUrl: vi.fn(() => true), experimental_openFilePreview: vi.fn((_: { target: object; location: object | null }) => true) };
 const selectTab = vi.fn(() => true);
 const surface = (...tabs: { title: string; detail: object }[]) =>
   ({
@@ -34,11 +34,11 @@ const annotation = (source: Annotation["source"], region: string): Annotation =>
 });
 
 /** Presses a pill; its passage comes on screen after a few looks, or never. */
-async function press(annotation: Annotation, on: Surface, looks = 3) {
+async function press(annotation: Annotation, on: Surface, looks = 3, stop = new AbortController().signal) {
   const range = document.createRange();
   range.getClientRects = () => [{}] as unknown as DOMRectList;
   const reveal = vi.fn((_: Mark | null) => (--looks < 0 ? range : null));
-  const found = useIn(useOrigin)({ reveal } as unknown as Annotator, on, annotation);
+  const found = useIn(useOrigin)({ reveal } as unknown as Annotator, on, annotation, stop);
   await vi.runAllTimersAsync();
   return { found: (await found) === range, reveal };
 }
@@ -62,7 +62,7 @@ it("has bb load a message, and finds one of a side chat in its tab", async () =>
   expect((await press(message, surface())).found).toBe(true);
   expect(navigate.toThread).toHaveBeenCalledWith("t", { messageSeq: 7 });
   navigate.toThread.mockClear();
-  await press(message, surface({ title: "Side chat", detail: { kind: "plugin", params: { threadId: "t" } } }));
+  await press(message, surface({ title: "Side chat", detail: { kind: "plugin", pluginId: "side-chat", params: { threadId: "t" } } }));
   expect(selectTab).toHaveBeenCalledWith("0");
   expect(navigate.toThread).not.toHaveBeenCalled();
   await press(annotation({ kind: "message" }, "message t:assistant:8"), surface());
@@ -84,13 +84,31 @@ it("opens a file from where it is, at its line", async () => {
 });
 
 it("selects the tab of a web page, or opens the page, and waits until it shows the passage", async () => {
-  const page = annotation({ kind: "page", url: "https://a.dev/", title: "Shop" }, "page");
-  setTimeout(() => donePage(page), 500);
-  await press(page, surface({ title: "Shop", detail: { kind: "browser", url: "https://a.dev/#cart" } }));
+  const passage = annotation({ kind: "page", url: "https://a.dev/", title: "Shop" }, "page");
+  const shop = surface({ title: "Shop", detail: { kind: "browser", url: "https://a.dev/#cart" } });
+  let loading = 3;
+  const page = { evaluate: vi.fn(async () => --loading < 0), onMessage: () => () => {} };
+  pages.add({ evaluate: async () => { throw new Error("The tab is navigating"); }, onMessage: () => () => {} }).add(page);
+  await press(passage, shop);
   expect(selectTab).toHaveBeenCalledTimes(1);
-  setTimeout(() => donePage(page), 500);
-  await press(page, surface());
+  expect(page.evaluate).toHaveBeenCalledTimes(4);
+  await press(passage, surface());
   expect(navigate.openUrl).toHaveBeenCalledWith("https://a.dev/");
+  expect(showErrorToast).not.toHaveBeenCalled();
+  loading = Infinity;
+  await press(passage, shop);
+  expect(showErrorToast.mock.calls[0]![0].error.message).toBe("This passage was not found on the page.");
+  pages.clear();
+});
+
+it("stops looking when the user presses something else", async () => {
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 500);
+  const { found, reveal } = await press(annotation({ kind: "file", path: "a.md" }, "file a.md"), surface(), Infinity, stop.signal);
+  expect(found).toBe(false);
+  expect(reveal.mock.calls.length).toBeLessThan(6);
+  // Not even null, which would take away what the next press shows.
+  expect(reveal).not.toHaveBeenCalledWith(null);
   expect(showErrorToast).not.toHaveBeenCalled();
 });
 
@@ -100,7 +118,11 @@ it("says why it cannot show a passage", async () => {
   expect(reveal).toHaveBeenLastCalledWith(null);
   await press(annotation({ kind: "tab", title: "Notes" }, "tab Notes"), surface());
   expect(showErrorToast.mock.calls.map(([{ error }]) => error.message)).toEqual([
-    "This passage is no longer there.",
+    "This passage was not found.",
     'The tab "Notes" is closed.',
   ]);
+  showErrorToast.mockClear();
+  navigate.experimental_openFilePreview.mockReturnValueOnce(false);
+  await press(annotation({ kind: "file", path: "a.md" }, "file a.md"), surface());
+  expect(showErrorToast.mock.calls[0]![0].error.message).toBe("bb cannot open a.md.");
 });

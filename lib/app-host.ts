@@ -150,9 +150,17 @@ export function rootsOf(region: string): (Element | ShadowRoot)[] {
   return [...new Set(own.map(textRoot))];
 }
 
-/** Unfolds a file in the diff on screen. */
+/** Unfolds a file in the diff on screen, or scrolls on to look for it: bb renders only the files around the screen. */
 export function openDiff(path: string) {
-  document.querySelector<HTMLElement>(`${DIFF} [aria-label="${CSS.escape(EXPAND_DIFF_LABEL + path)}"]`)?.click();
+  const button = (label: string) => document.querySelector<HTMLElement>(`${DIFF} [aria-label="${CSS.escape(label + path)}"]`);
+  const expand = button(EXPAND_DIFF_LABEL);
+  if (expand) return expand.click();
+  if (button(DIFF_PATH_LABEL)) return;
+  let list = document.querySelector(DIFF_PATH)?.parentElement;
+  while (list && getComputedStyle(list).overflowY !== "auto") list = list.parentElement;
+  if (!list) return;
+  const atEnd = list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+  list.scrollTo({ top: atEnd ? 0 : list.scrollTop + list.clientHeight, behavior: "instant" });
 }
 
 /** Where a range was annotated, for the agent. */

@@ -29,6 +29,11 @@ export type Mark = Passage & {
   reply: string | null;
   comment: string;
   images: Image[];
+  /**
+   * For a source file: the line, and the text before the passage in it. bb renders a file only around the screen,
+   * so which repeat a passage is changes as the user scrolls.
+   */
+  line?: { number: number; before: string };
 };
 
 /** A stretch of text that can be annotated: a reply, a file, a web page. */

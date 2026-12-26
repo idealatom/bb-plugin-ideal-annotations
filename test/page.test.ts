@@ -66,6 +66,7 @@ it("shows where an annotation is from, once the page is the right one and has it
   // A screenshot has an area instead of a quote.
   expect(show({ mark: { ...mark, quote: "" }, area: { x: 0, y: 900, width: 10, height: 10 } })).toBe(true);
   expect(scrolled).toHaveBeenCalledTimes(2);
+  expect(document.querySelector("#a")!.hasAttribute("data-ideal-annotations-line")).toBe(false);
   evaluate(disposeExpression);
 });
 

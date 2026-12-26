@@ -171,15 +171,18 @@ export function AppAnnotations() {
       const { id, pill } = hit;
       const cross = isOnCross(pill, event);
       setHovered(null);
-      const annotation = await latest.current.find(id);
-      if (!annotation) return showErrorToast({ error: null, fallbackMessage: "This annotation is gone" });
+      // The next press, also on another pill, means that the user wants something else.
+      const press = new AbortController();
+      document.addEventListener("pointerdown", () => press.abort(), { capture: true, once: true });
+      const annotation = await latest.current.find(id).catch((error) => void showErrorToast({ error, fallbackMessage: "Could not load this annotation" }));
+      if (!annotation) return;
       // A sent message keeps its pills as they are.
       const composer = pill.closest("[contenteditable='true']") && latest.current.composerOf(pill, id);
       if (composer && cross) return latest.current.change.remove(composer, annotation);
       // A quick reply has nothing to edit.
       const edits = composer && hasComment(annotation);
       if (edits) setEditing({ annotation, attached: true, composer, anchor: () => pill.getBoundingClientRect() });
-      const range = await latest.current.showOrigin(created, surface, annotation);
+      const range = await latest.current.showOrigin(created, surface, annotation, press.signal);
       if (!edits || latest.current.editing?.annotation.id !== id) return;
       if (pill.isConnected) created.hold(range);
       // The annotation is from another thread, which is on screen now instead of this message box.

@@ -18,13 +18,13 @@ import {
   installedExpression,
   installExpression,
   PAGE_REGION,
-  showExpression,
+  pages,
   toggleAreaExpression,
   updateExpression,
 } from "@/lib/page";
 import { MAX_IMAGES, MAX_QUOTE, pageMessageSchema, type PageRequest } from "@/lib/schema";
 import { threadOf, useSideChat } from "@/lib/side-chat";
-import { annotationFor, donePage, markOf, showTooLong, useAnnotations, useChange, useQuickReplies, useShownOnPage, useSideChatRuns } from "@/lib/store";
+import { annotationFor, markOf, showTooLong, useAnnotations, useChange, useQuickReplies, useSideChatRuns } from "@/lib/store";
 import type { ShownImage } from "@/lib/types";
 import { PathIcon } from "./PathIcon";
 
@@ -140,9 +140,8 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
     () => updateExpression({ theme, replies: (replies ?? []).map(buttonOf), marks, sideChat: canAsk }),
     [theme, replies, marks, canAsk],
   );
-  const shown = useShownOnPage();
-  const wanted = useRef({ update, shown });
-  wanted.current = { update, shown };
+  const wanted = useRef(update);
+  wanted.current = update;
   const sync = useRef(async () => {});
 
   useEffect(() => {
@@ -169,16 +168,11 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
           });
           if (!(await page.evaluate(install))) return;
         }
-        while (!stopped && sent !== wanted.current.update) {
-          const next = wanted.current.update;
+        while (!stopped && sent !== wanted.current) {
+          const next = wanted.current;
           if (!(await page.evaluate(next))) return;
           sent = next;
         }
-        const { shown } = wanted.current;
-        if (stopped || !shown || (shown.source.kind !== "page" && shown.source.kind !== "screenshot")) return;
-        const { url } = shown.source;
-        const area = shown.source.kind === "screenshot" ? (shown.source.area ?? null) : null;
-        if (await page.evaluate(showExpression({ url, area, mark: markOf(shown) }))) donePage(shown);
       } catch {
         // The tab is navigating or gone; the next check tells which.
       } finally {
@@ -186,14 +180,16 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
       }
     };
     const timer = setInterval(() => void sync.current(), CHECK_INTERVAL);
+    pages.add(page);
     return () => {
+      pages.delete(page);
       stopped = true;
       clearInterval(timer);
       sync.current = async () => {};
       void page.evaluate(disposeExpression).catch(() => {});
     };
   }, [page]);
-  useEffect(() => void sync.current(), [page, url, update, shown]);
+  useEffect(() => void sync.current(), [page, url, update]);
 
   if (!page) return null;
   const toggle = () => page.evaluate(toggleAreaExpression).then((on) => setPicking(on === true), () => {});
