@@ -4,16 +4,22 @@ import { useImages } from "@/lib/images";
 import type { Image } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-/** The images of a comment in a row; `loading` more are being uploaded. */
-export function CommentImages(props: { images: Image[]; loading?: number; onRemove?: (image: Image) => void; className?: string }) {
-  const { images, loading = 0, onRemove, className } = props;
+/** The images of a comment in a row; `loading` more are being uploaded, and `fixed` cannot be removed. */
+export function CommentImages(props: {
+  images: Image[];
+  loading?: number;
+  fixed?: Image;
+  onRemove?: (image: Image) => void;
+  className?: string;
+}) {
+  const { images, loading = 0, fixed, onRemove, className } = props;
   if (images.length + loading === 0) return null;
   return (
     <div className={cn("flex flex-wrap gap-1.5", className)}>
       {images.map((image) => (
         <div key={image.path} className="relative h-16 min-w-10 overflow-hidden rounded-md border border-border bg-muted">
           <Thumbnail image={image} />
-          {onRemove && (
+          {onRemove && image !== fixed && (
             <button
               type="button"
               aria-label={`Remove ${image.name}`}

@@ -20,10 +20,11 @@ export type PageCardOptions = {
   anchor: () => { left: number; top: number; bottom: number } | null;
   text: string;
   images: Image[];
-  /** Images that are at hand already. */
-  shown: ShownImage[];
+  /** What the comment is about, when that is a part of the page: it cannot be removed. */
+  screenshot: ShownImage | null;
   saved: boolean;
-  onSave(text: string, images: Image[]): void;
+  /** Resolves to whether it was saved; the form stays open until then. */
+  onSave(text: string, images: Image[]): Promise<boolean>;
   onDelete(): void;
   onClose(): void;
 };
@@ -40,6 +41,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     .images { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0 }
     .images:empty { display: none }
     .image { position: relative; min-width: 40px; height: 64px; border-radius: 6px; background: ${theme.hover}; outline: 1px solid ${theme.border} }
+    .image span { display: block; max-width: 160px; padding: 8px 24px 8px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: ${theme.muted}; font-size: 12px }
     .image canvas { display: block; height: 64px; max-width: 200px; object-fit: cover; border-radius: 6px }
     .card .image button {
       position: absolute; top: 3px; right: 3px; margin: 0; padding: 0; width: 18px; height: 18px; text-align: center;
@@ -66,6 +68,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
 
   let options: PageCardOptions | null = null;
   let images: { image: Image | null; element: HTMLElement }[] = [];
+  let saving = false;
 
   const card = document.createElement("section");
   card.className = "card";
@@ -111,27 +114,33 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     close();
   });
   addButton(row, "cancel", "Cancel", close);
-  const submit = addButton(row, "submit", "Add", save);
+  const submit = addButton(row, "submit", "Add", () => void save());
   card.append(list, field, row, picker);
   layer.append(card);
 
-  const canSave = () => images.every(({ image }) => image) && (field.value.trim() !== "" || images.length > 0);
+  const canSave = () => !saving && images.every(({ image }) => image) && (field.value.trim() !== "" || images.length > 0);
   function update() {
     submit.setAttribute("aria-disabled", String(!canSave()));
     place();
   }
-  function save() {
-    if (!options || !canSave()) return;
-    options.onSave(field.value.trim(), images.map(({ image }) => image!));
-    close();
+  async function save() {
+    const current = options;
+    if (!current || !canSave()) return;
+    saving = true;
+    update();
+    const saved = await current.onSave(field.value.trim(), images.map(({ image }) => image!));
+    saving = false;
+    if (options !== current) return;
+    if (saved) close();
+    else update();
   }
 
-  /** Shows an image, or room for it until `loading` settles. */
-  async function addImage(loading: Promise<ShownImage | null>) {
+  /** Shows an image, or room for it until it is there. One the comment already has stays in it without a picture too. */
+  async function addImage(load: () => Promise<ShownImage | null>, { known = null, fixed = false }: { known?: Image | null; fixed?: boolean } = {}) {
     if (images.length >= maxImages) return;
     const element = document.createElement("div");
     element.className = "image";
-    const entry: (typeof images)[number] = { image: null, element };
+    const entry: (typeof images)[number] = { image: known, element };
     const drop = () => {
       images = images.filter((other) => other !== entry);
       element.remove();
@@ -140,23 +149,29 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     images.push(entry);
     list.append(element);
     update();
-    const shown = await loading;
-    if (!shown) return drop();
-    entry.image = shown.image;
-    const canvas = document.createElement("canvas");
-    // Pages may forbid data URLs, but not a bitmap made from bytes.
-    const bytes = Uint8Array.from(atob(shown.preview.split(",")[1]!), (character) => character.charCodeAt(0));
-    const bitmap = await createImageBitmap(new Blob([bytes]));
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
-    element.append(canvas);
-    addButton(element, "", "×", drop).setAttribute("aria-label", "Remove image");
+    const shown = await load();
+    if (shown) {
+      entry.image = shown.image;
+      const canvas = document.createElement("canvas");
+      // Pages may forbid data URLs, but not a bitmap made from bytes.
+      const bytes = Uint8Array.from(atob(shown.preview.split(",")[1]!), (character) => character.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes]));
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      element.append(canvas);
+    } else if (known) {
+      const name = document.createElement("span");
+      name.textContent = known.name;
+      element.append(name);
+    } else return drop();
+    if (!fixed) addButton(element, "", "×", drop).setAttribute("aria-label", "Remove image");
     update();
   }
   function addFiles(files: Iterable<File>) {
     const found = [...files].filter(({ type }) => type.startsWith("image/"));
-    for (const file of found) void addImage(upload(file));
+    for (const file of found) void addImage(() => upload(file));
     return found.length > 0;
   }
 
@@ -170,7 +185,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     if (event.key === "Escape") close();
     else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      save();
+      void save();
     }
   });
   field.addEventListener("paste", (event) => {
@@ -219,8 +234,9 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
       remove.hidden = !next.saved;
       submit.textContent = next.saved ? "Save" : "Add";
       card.hidden = false;
-      for (const shown of next.shown) void addImage(Promise.resolve(shown));
-      for (const image of next.images) void addImage(preview(image));
+      const { screenshot } = next;
+      if (screenshot) void addImage(async () => screenshot, { fixed: true });
+      for (const image of next.images) void addImage(() => preview(image), { known: image });
       update();
       field.focus({ preventScroll: true });
     },

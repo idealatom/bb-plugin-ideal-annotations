@@ -109,6 +109,7 @@ export function CommentCard({
   quote,
   initialBody,
   initialImages,
+  screenshot,
   anchor,
   onUpload,
   onSubmit,
@@ -119,6 +120,8 @@ export function CommentCard({
   quote: string;
   initialBody: string;
   initialImages: Image[];
+  /** The first image is what the comment is about, so it cannot be removed. */
+  screenshot: boolean;
   anchor: () => DOMRect | null;
   onUpload: (file: File) => Promise<Image>;
   onSubmit: (body: string, images: Image[]) => void;
@@ -242,6 +245,7 @@ export function CommentCard({
       <CommentImages
         images={images}
         loading={uploading}
+        fixed={screenshot ? images[0] : undefined}
         onRemove={(removed) => setImages((current) => current.filter((image) => image !== removed))}
         className="px-3 pt-2.5"
       />

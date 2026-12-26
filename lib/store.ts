@@ -9,7 +9,7 @@ import {
 import type { rpcContract } from "../contract";
 import { attach, detach } from "./draft";
 import { COMMENT_COLOR, type QuickReply } from "./replies";
-import { hasComment, type Annotation, type Source } from "./schema";
+import { hasComment, MAX_QUOTE, type Annotation, type Source } from "./schema";
 import type { Context, Mark, Passage } from "./types";
 
 const known = new Map<string, Annotation>();
@@ -55,10 +55,9 @@ export function useAnnotations(ids: string[]): Annotation[] {
   );
 }
 
-/** Loads the quick replies, and follows edits made in other windows. */
-export function useSync() {
+function useLoadReplies() {
   const rpc = useRpc<typeof rpcContract>();
-  const loadReplies = useCallback(() => {
+  return useCallback(() => {
     rpc.call("getReplies", {}).then(
       ({ replies }) => {
         quickReplies = replies;
@@ -67,12 +66,26 @@ export function useSync() {
       (error: unknown) => showErrorToast({ error, fallbackMessage: "Could not load the quick replies" }),
     );
   }, [rpc]);
+}
+
+/** Loads the quick replies, and follows edits made in other windows. */
+export function useSync() {
+  const rpc = useRpc<typeof rpcContract>();
+  const loadReplies = useLoadReplies();
   useEffect(loadReplies, [loadReplies]);
   useRealtime("replies-changed", loadReplies);
   useRealtime("annotations-changed", (payload) => {
     const { id } = payload as { id: string };
     if (known.has(id)) void rpc.call("get", { ids: [id] }).then(({ annotations }) => put(annotations), () => {});
   });
+}
+
+/** Asks for the quick replies again if they could not be loaded when bb started. */
+export function useMissingReplies() {
+  const loadReplies = useLoadReplies();
+  useEffect(() => {
+    if (!quickReplies) loadReplies();
+  }, [loadReplies]);
 }
 
 /** The same for everyone, icons included: bb draws those outside the plugin's context. */
@@ -110,24 +123,44 @@ export function annotationFor(
   };
 }
 
+export const showTooLong = () =>
+  showErrorToast({ error: null, fallbackMessage: `Select less text: one annotation can hold ${MAX_QUOTE.toLocaleString("en")} characters.` });
+
+/** Passages that are being saved: a second press on one would make a second annotation. */
+const saving = new Set<string>();
+
 export function useChange() {
   const rpc = useRpc<typeof rpcContract>();
   return useMemo(
     () => ({
       /** Pressing the reply an annotation already has takes it back. */
-      reply(composer: PluginComposerApi, annotation: Annotation, pressed: QuickReply) {
+      reply(composer: PluginComposerApi, annotation: Annotation, pressed: QuickReply): Promise<boolean> {
         const reply = annotation.reply?.name === pressed.name ? null : pressed;
-        this.save(composer, { ...annotation, reply });
+        return this.save(composer, { ...annotation, reply });
       },
-      /** Stores the annotation and shows it as a pill; one that says nothing any more is removed. */
-      save(composer: PluginComposerApi, annotation: Annotation) {
-        if (!annotation.reply && !hasComment(annotation)) return detach(composer, annotation.id);
+      /**
+       * Stores the annotation and then shows it as a pill, so a message is never sent with a pill that has
+       * nothing behind it. One that says nothing any more is removed. Resolves to whether it worked.
+       */
+      async save(composer: PluginComposerApi, annotation: Annotation): Promise<boolean> {
+        if (!annotation.reply && !hasComment(annotation)) {
+          detach(composer, annotation.id);
+          return true;
+        }
+        const passage = [composer.key, annotation.region, annotation.occurrence, annotation.quote].join("\n");
+        if (saving.has(passage)) return false;
+        saving.add(passage);
+        try {
+          await rpc.call("save", annotation);
+        } catch (error) {
+          showErrorToast({ error, fallbackMessage: "Could not save the annotation" });
+          return false;
+        } finally {
+          saving.delete(passage);
+        }
         put([annotation]);
         attach(composer, annotation);
-        rpc.call("save", annotation).catch((error: unknown) => {
-          detach(composer, annotation.id);
-          showErrorToast({ error, fallbackMessage: "Could not save the annotation" });
-        });
+        return true;
       },
       remove: (composer: PluginComposerApi, annotation: Annotation) => detach(composer, annotation.id),
     }),

@@ -7,7 +7,7 @@ import { PageAnnotations } from "@/components/PageAnnotations";
 import { PathIcon } from "@/components/PathIcon";
 import { QuickReplySettings } from "@/components/QuickReplySettings";
 import { ReplyIcon } from "@/components/ReplyIcon";
-import { PILL_ICONS } from "@/lib/pills";
+import { PILL_ICONS, replyIcon } from "@/lib/pills";
 import { MAX_REPLIES } from "@/lib/replies";
 import { useQuickReplies } from "@/lib/store";
 
@@ -35,7 +35,7 @@ export default definePluginApp((app) => {
   // The quick replies in bb's own menu over text selected in a chat. A
   // registration is one button, so there is one for every reply there can be.
   for (let index = 0; index < MAX_REPLIES; index++) {
-    const icon = `ideal-annotations/reply-${index}`;
+    const icon = replyIcon(index);
     app.experimental_icons.register({ name: icon, component: (props) => <ReplyIcon index={index} {...props} /> });
     app.slots.messageAction({
       id: `reply-${index}`,

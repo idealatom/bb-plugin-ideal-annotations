@@ -23,6 +23,9 @@ export type AnnotatorHost = {
   sideChat: { icon: string[] };
   /** Ignore events that page scripts made up. */
   trustedOnly: boolean;
+  /** The longest quote that can be annotated, and what to do about a longer one. */
+  maxQuote: number;
+  onTooLong(): void;
   /** The annotatable region a node belongs to, if any. */
   regionOf(node: Node): Region | null;
   /** The places on screen that show a region right now. */
@@ -78,9 +81,12 @@ export function createAnnotator(host: AnnotatorHost) {
     const offsets: number[] = [];
     let gap = false;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, (node) => {
-      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const shown = !node.parentElement || getComputedStyle(node.parentElement).visibility === "visible";
+        return shown ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
       const element = node as Element;
-      if (element.matches(SKIPPED)) return NodeFilter.FILTER_REJECT;
+      if (element.matches(SKIPPED) || getComputedStyle(element).display === "none") return NodeFilter.FILTER_REJECT;
       return element.tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
     });
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -136,8 +142,9 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   /** The part of `range` inside `root` as a passage, or null when it holds no text. */
-  function passageOf(range: Range, root: Node): Passage | null {
-    const page = readText(root);
+  const passageOf = (range: Range, root: Node) => passageIn(range, readText(root));
+
+  function passageIn(range: Range, page: PageText): Passage | null {
     const spans = page.nodes.map((node) =>
       range.intersectsNode(node)
         ? [
@@ -199,9 +206,7 @@ export function createAnnotator(host: AnnotatorHost) {
     return line instanceof HTMLElement && line !== root ? line : null;
   }
 
-  function contextOf(passage: Passage, root: Node): Context | null {
-    const page = readText(root);
-    const [first, last] = locate(passage, page)!;
+  function contextOf(page: PageText, root: Node, first: number, last: number): Context | null {
     const line = lineOfCharacter(page, root, first);
     if (!line || line !== lineOfCharacter(page, root, last)) return null;
     const reach = (from: number, step: 1 | -1) => {
@@ -354,7 +359,8 @@ export function createAnnotator(host: AnnotatorHost) {
     const whole = group.find((strip) => strip.whole);
     if (whole) {
       const rgb = RGB[whole.color];
-      const below = height - whole.top - whole.height;
+      // A negative length, even by a rounding error, would undo the whole image.
+      const below = Math.max(0, height - whole.top - whole.height);
       const image = `linear-gradient(90deg, rgb(${rgb}) ${BAR}px, rgb(${rgb} / ${tintOf(whole)}) 0)`;
       return `${image} 0 0 0 ${BAR} fill / ${whole.top}px 0 ${below}px ${BAR}px / 0 0 0 ${outset}px`;
     }
@@ -372,12 +378,16 @@ export function createAnnotator(host: AnnotatorHost) {
       const box = line.getBoundingClientRect();
       const outset = outsetOf(line);
       for (const strip of group) {
+        strip.outset = outset;
         const rects = rectsOf(strip.range);
+        if (rects.length === 0) {
+          strip.top = strip.height = 0;
+          continue;
+        }
         const top = Math.max(box.top, Math.min(...rects.map((rect) => rect.top)) - LEADING);
         const bottom = Math.min(box.bottom, Math.max(...rects.map((rect) => rect.bottom)) + LEADING);
         strip.top = top - box.top;
         strip.height = Math.max(0, bottom - top);
-        strip.outset = outset;
       }
       line.setAttribute(LINE, outset > 0 ? "outside" : "inside");
       line.toggleAttribute(HOVERED_LINE, group.some(({ id }) => id === hovered));
@@ -452,7 +462,9 @@ export function createAnnotator(host: AnnotatorHost) {
     });
     if (!strip) return null;
     const { id, line, whole } = strip;
-    return { id, whole, range: painted.get(id)!.find((range) => range.intersectsNode(line))! };
+    // None when the text has changed since the mark was painted.
+    const range = painted.get(id)?.find((range) => range.intersectsNode(line));
+    return range ? { id, whole, range } : null;
   }
 
   // ---- the buttons -----------------------------------------------------------
@@ -464,7 +476,7 @@ export function createAnnotator(host: AnnotatorHost) {
   styles.replaceSync(`
     :host { all: initial }
     .bar {
-      position: fixed; display: flex; gap: 1px; padding: 2px; pointer-events: auto; box-sizing: border-box;
+      position: fixed; display: flex; flex-wrap: wrap; width: max-content; gap: 1px; padding: 2px; pointer-events: auto; box-sizing: border-box;
       background: ${host.theme.surface}; color: ${host.theme.muted};
       border: 1px solid ${host.theme.border}; border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
       font: 14px/1 system-ui, sans-serif;
@@ -549,7 +561,12 @@ export function createAnnotator(host: AnnotatorHost) {
       selection()?.removeAllRanges();
       hide();
     }
-    run(acted);
+    use(acted, run);
+  }
+
+  function use(target: Target, run: (target: Target) => void) {
+    if (target.passage.quote.length > host.maxQuote) host.onTooLong();
+    else run(target);
   }
 
   function drawButtons() {
@@ -640,6 +657,7 @@ export function createAnnotator(host: AnnotatorHost) {
     const first = rects[0];
     const last = rects.at(-1);
     if (!first || !last || last.bottom < clip.top || first.top > clip.bottom) return hide();
+    bar.style.maxWidth = `${clip.width - 2 * EDGE}px`;
     const width = bar.offsetWidth;
     const height = bar.offsetHeight;
     let left: number;
@@ -675,18 +693,23 @@ export function createAnnotator(host: AnnotatorHost) {
   function selection(): Selection | null {
     const root = lastNode.getRootNode();
     // Chromium only; elsewhere the document's selection reports the shadow host.
-    if (root instanceof ShadowRoot && "getSelection" in root) return (root.getSelection as () => Selection | null)();
-    return document.getSelection();
+    const inside = root instanceof ShadowRoot && "getSelection" in root ? (root.getSelection as () => Selection | null)() : null;
+    return inside && !inside.isCollapsed ? inside : document.getSelection();
   }
 
   function selectedTarget(): Target | null {
     const current = selection();
     if (!current || current.isCollapsed || current.rangeCount === 0) return null;
-    const range = current.getRangeAt(0).cloneRange();
-    const region = host.regionOf(range.startContainer);
-    const passage = region && passageOf(range, region.root);
+    const range = current.getRangeAt(0);
+    // A selection can start in the space above a text, or end in the one below.
+    const region = host.regionOf(range.startContainer) ?? host.regionOf(range.endContainer);
+    if (!region) return null;
+    const page = readText(region.root);
+    const passage = passageIn(range, page);
     if (!passage) return null;
-    const target = { region, passage, context: contextOf(passage, region.root), range, id: null };
+    const [first, last] = locate(passage, page)!;
+    const context = contextOf(page, region.root, first, last);
+    const target = { region, passage, context, range: rangeOf(page, first, last), id: null };
     return { ...target, id: markOf(target)?.id ?? null };
   }
 
@@ -708,11 +731,23 @@ export function createAnnotator(host: AnnotatorHost) {
     const region = host.regionOf(node);
     if (!region) return null;
     const hit = markAt(event.clientX, event.clientY);
-    const range = hit?.range ?? (region.lines ? lineAt(node, region.root) : null);
+    const mark = hit && marks.find(({ id }) => id === hit.id);
+    if (mark) return { region, passage: mark, context: null, range: hit.range, id: mark.id, part: !hit.whole };
+    const range = region.lines ? lineAt(node, region.root) : null;
     if (!range) return null;
-    const passage = passageOf(range, region.root);
-    return passage && { region, passage, context: null, range, id: hit?.id ?? null, part: !!hit && !hit.whole };
+    // Reading the text takes long, and the pointer mostly moves along one line.
+    if (lastLine?.region !== region.key || !sameRange(lastLine.range, range)) {
+      lastLine = { region: region.key, range, passage: passageOf(range, region.root) };
+    }
+    const { passage } = lastLine;
+    return passage && { region, passage, context: null, range, id: null, part: false };
   }
+
+  /** The line that was last under the pointer, until the text changes. */
+  let lastLine: { region: string; range: Range; passage: Passage | null } | null = null;
+  const sameRange = (a: Range, b: Range) =>
+    a.startContainer === b.startContainer && a.startOffset === b.startOffset &&
+    a.endContainer === b.endContainer && a.endOffset === b.endOffset;
 
   const onTarget = ({ region, passage }: Target) =>
     target?.region.key === region.key &&
@@ -794,6 +829,7 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   const observer = new MutationObserver(() => {
+    lastLine = null;
     if (marks.length === 0 && !target) return;
     if (paintTimer !== undefined) return;
     paintTimer = setTimeout(() => {
@@ -822,7 +858,12 @@ export function createAnnotator(host: AnnotatorHost) {
     layer: shadow,
     passageOf,
     lineAt,
-    selectedTarget,
+    /** Runs something for the selected text; false when none is selected. */
+    withSelection(run: (target: Target) => void): boolean {
+      const target = selectedTarget();
+      if (target) use(target, run);
+      return target !== null;
+    },
     beside,
     /** The passage as a range in the given text, or null when it is not there. */
     find(passage: Passage, root: Node): Range | null {

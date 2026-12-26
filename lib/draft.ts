@@ -9,7 +9,7 @@ const LABEL_LENGTH = 44;
 
 /** The quote, or the page a screenshot is of; the icon says the rest. */
 function pillLabel({ quote, source }: Annotation): string {
-  const label = source.kind === "screenshot" ? source.title || source.url : quote.replace(/\s+/g, " ");
+  const label = (source.kind === "screenshot" ? source.title || source.url : quote).replace(/\s+/g, " ").trim();
   return label.length > LABEL_LENGTH ? `${label.slice(0, LABEL_LENGTH - 1).trimEnd()}…` : label;
 }
 
@@ -37,11 +37,19 @@ function splice(draft: ComposerDraft, from: number, to: number, text: string, pi
   };
 }
 
+/** The draft as it is now: `composer.draft` is from when the composer was last drawn. */
+function currentDraft(composer: PluginComposerApi): ComposerDraft {
+  let current: ComposerDraft = composer.draft;
+  composer.replace((draft) => (current = draft));
+  return current;
+}
+
 /** Adds the annotation's pill at the end of the draft, or updates the one already there. */
 export function attach(composer: PluginComposerApi, annotation: Annotation) {
   const label = pillLabel(annotation);
   const icon = pillIcon(annotation);
-  const existing = composer.draft.mentions.find((mention) => isAnnotation(mention) && mention.id === annotation.id);
+  const { text, mentions } = currentDraft(composer);
+  const existing = mentions.find((mention) => isAnnotation(mention) && mention.id === annotation.id);
   if (existing) {
     composer.replace((draft) => {
       const pill = draft.mentions.filter(isAnnotation).find(({ id }) => id === annotation.id);
@@ -51,7 +59,6 @@ export function attach(composer: PluginComposerApi, annotation: Annotation) {
     });
     return;
   }
-  const { text } = composer.draft;
   // `insert` places the pill; its own range is not used.
   const pill: ComposerMention = {
     kind: "plugin", pluginId: __BB_PLUGIN_ID__, provider: MENTION_PROVIDER, id: annotation.id, label, icon, from: 0, to: 0,

@@ -19,7 +19,10 @@ export const threadOf = ({ scope }: PluginComposerApi): string | null => (scope.
 /** Selects the side chat's tab once the panel has it. */
 async function showTab(panel: ExperimentalPanelController, sideChat: string) {
   for (let step = 0; step < WAIT_STEPS; step++) {
-    const tab = panel.getTabs().tabs.find(({ detail }) => detail.kind === "plugin" && JSON.stringify(detail.params)?.includes(sideChat));
+    const tab = panel.getTabs().tabs.find(({ detail }) => {
+      const params = detail.kind === "plugin" ? (detail.params as { threadId?: string } | null) : null;
+      return params?.threadId === sideChat;
+    });
     if (tab && panel.selectTab(tab.key)) return;
     await new Promise((resolve) => setTimeout(resolve, WAIT_STEP));
   }

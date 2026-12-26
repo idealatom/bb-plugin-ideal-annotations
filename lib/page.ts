@@ -4,16 +4,18 @@
 import { createAnnotator, type AnnotatorHost } from "./annotator";
 import { createPageCard, pickArea, type PageCardHost } from "./page-card";
 import type { PageMessage, PageRequest } from "./schema";
-import type { Area, Mark, ReplyButton, ShownImage, Target } from "./types";
+import type { Area, Image, Mark, ReplyButton, ShownImage, Target, Theme } from "./types";
 
-type PageOptions = Pick<AnnotatorHost, "theme" | "colors" | "comment" | "sideChat"> & Pick<PageCardHost, "imageIcon" | "maxImages">;
-type PageState = { replies: ReplyButton[]; marks: Mark[]; sideChat: boolean };
+type PageOptions = Pick<AnnotatorHost, "colors" | "comment" | "sideChat" | "maxQuote"> & Pick<PageCardHost, "imageIcon" | "maxImages">;
+type PageState = { theme: Theme; replies: ReplyButton[]; marks: Mark[]; sideChat: boolean };
 type PageAction = Extract<PageMessage, { action: unknown }>;
+/** An image that was asked for, or whether a comment was saved. */
+type Answer = ShownImage | boolean | null;
 type PageHandle = {
   update(state: string): true;
   toggleArea(): boolean;
   file(request: number): Promise<PageFile>;
-  answer(request: number, shown: ShownImage | null): void;
+  answer(request: number, answer: Answer): void;
   dispose(): void;
 };
 /** A file as it leaves the page: its bytes as a data URL. */
@@ -35,23 +37,38 @@ function runInPage(
   if (!document.body) return false;
 
   const page = () => ({ url: location.href.split("#")[0]!, title: document.title });
-  const post = ({ id, passage: { quote, occurrence }, context }: Target, action: PageAction["action"]) =>
-    bb.postMessage({ id, passage: { quote, occurrence }, context, page: page(), action });
+  const actionOn = (target: Target | null, action: PageAction["action"]): PageAction => ({
+    id: target?.id ?? null,
+    passage: target && { quote: target.passage.quote, occurrence: target.passage.occurrence },
+    context: target && target.context,
+    page: page(),
+    action,
+  });
+  const post = (target: Target, action: PageAction["action"]) => bb.postMessage(actionOn(target, action));
 
-  const asked = new Map<number, { file: File | null; answer(shown: ShownImage | null): void }>();
+  const asked = new Map<number, { file: File | null; answer(answer: Answer): void }>();
   let requests = 0;
-  const ask = (request: PageRequest["ask"], file: File | null = null) =>
-    new Promise<ShownImage | null>((answer) => {
+  const send = (message: (request: number) => PageMessage, file: File | null = null) =>
+    new Promise<Answer>((answer) => {
       asked.set(++requests, { file, answer });
-      bb.postMessage({ request: requests, ask: request });
+      bb.postMessage(message(requests));
     });
+  const ask = (ask: PageRequest["ask"], file?: File) => send((request) => ({ request, ask }), file) as Promise<ShownImage | null>;
+  const save = (target: Target | null, text: string, images: Image[]) =>
+    send((request) => ({ ...actionOn(target, { kind: "comment", text, images }), request })) as Promise<boolean>;
 
   let marks: Mark[] = [];
   let sideChat = false;
+  // bb's colors, which `update` puts on the layer.
+  const theme: Theme = {
+    surface: "var(--surface)", text: "var(--text)", muted: "var(--muted)", border: "var(--border)", hover: "var(--hover)",
+  };
   const annotator = create({
     ...options,
+    theme,
     zIndex: 2147483647,
     trustedOnly: true,
+    onTooLong: () => bb.postMessage({ tooLong: true }),
     regionOf(node) {
       const element = node instanceof Element ? node : node.parentElement;
       if (element?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return null;
@@ -65,6 +82,7 @@ function runInPage(
   });
   const card = createCard({
     ...options,
+    theme,
     layer: annotator.layer,
     upload: (file) => ask({ kind: "upload" }, file),
     preview: (image) => ask({ kind: "preview", image }),
@@ -76,9 +94,9 @@ function runInPage(
       anchor: () => [...target.range.getClientRects()].at(-1) ?? null,
       text: mark?.comment ?? "",
       images: mark?.images ?? [],
-      shown: [],
+      screenshot: null,
       saved: !!mark,
-      onSave: (text, images) => post(target, { kind: "comment", text, images }),
+      onSave: (text, images) => save(target, text, images),
       onDelete: () => post(target, { kind: "remove" }),
       onClose: () => annotator.hold(null),
     });
@@ -103,22 +121,20 @@ function runInPage(
       anchor,
       text: "",
       images: [],
-      shown: [shown],
+      screenshot: shown,
       saved: false,
-      onSave: (text, images) =>
-        bb.postMessage({ id: null, passage: null, context: null, page: page(), action: { kind: "comment", text, images } }),
+      onSave: (text, images) => save(null, text, images),
       onDelete: () => {},
       onClose: () => frame.remove(),
     });
     annotator.layer.prepend(frame);
   }
 
-  let current = "";
   scope.__idealAnnotations = {
     update(state) {
-      if (state === current) return true;
-      current = state;
       const next = JSON.parse(state) as PageState;
+      const { style } = annotator.layer.host as HTMLElement;
+      for (const [name, color] of Object.entries(next.theme)) style.setProperty(`--${name}`, color);
       marks = next.marks;
       sideChat = next.sideChat;
       annotator.setReplies(next.replies);
@@ -147,8 +163,8 @@ function runInPage(
         reader.readAsDataURL(file);
       });
     },
-    answer(request, shown) {
-      asked.get(request)?.answer(shown);
+    answer(request, answer) {
+      asked.get(request)?.answer(answer);
       asked.delete(request);
     },
     dispose() {
@@ -165,7 +181,10 @@ function runInPage(
 export const installExpression = (options: PageOptions) =>
   `(${runInPage})(${createAnnotator}, ${createPageCard}, ${pickArea}, bb, ${JSON.stringify(options)})`;
 
-/** Evaluates to true, or to false when the page has lost the annotator (it navigated or reloaded). */
+/** Whether the page has the annotator; it loses it when it navigates or reloads. */
+export const installedExpression = "!!globalThis.__idealAnnotations";
+
+/** Evaluates to false when the page has no annotator. */
 export const updateExpression = (state: PageState) =>
   `globalThis.__idealAnnotations?.update(${JSON.stringify(JSON.stringify(state))}) ?? false`;
 
@@ -173,7 +192,7 @@ export const toggleAreaExpression = "globalThis.__idealAnnotations?.toggleArea()
 
 export const fileExpression = (request: number) => `globalThis.__idealAnnotations.file(${request})`;
 
-export const answerExpression = (request: number, shown: ShownImage | null) =>
-  `globalThis.__idealAnnotations?.answer(${request}, ${JSON.stringify(shown)})`;
+export const answerExpression = (request: number, answer: Answer) =>
+  `globalThis.__idealAnnotations?.answer(${request}, ${JSON.stringify(answer)})`;
 
 export const disposeExpression = "globalThis.__idealAnnotations?.dispose()";

@@ -11,14 +11,27 @@ const CAPTURE_QUALITY = 0.92;
 
 export const imagesIn = (files: Iterable<File>) => [...files].filter(({ type }) => type.startsWith("image/"));
 
-/** URLs of the images this window has loaded or uploaded. */
-const urls = new Map<string, Promise<string>>();
-/** Images copied to another project already, by that project and their path. */
-const copied = new Set<string>();
 const keyOf = ({ projectId, path }: Image) => `${projectId}/${path}`;
 
-async function draw(source: Blob, width: number, height: number, area?: Area) {
-  const bitmap = await createImageBitmap(source);
+/** URLs of the images this window used last; each one keeps its image in memory. */
+const urls = new Map<string, Promise<string>>();
+const MAX_URLS = 40;
+
+function remember(key: string, url: Promise<string>) {
+  urls.delete(key);
+  urls.set(key, url);
+  if (urls.size <= MAX_URLS) return;
+  const [oldest, unused] = urls.entries().next().value!;
+  urls.delete(oldest);
+  void unused.then(URL.revokeObjectURL, () => {});
+}
+
+/** Copies of images in another project, by that project and their path. */
+const copies = new Map<string, Promise<unknown>>();
+/** The copies whose failure the user has seen; every change of the draft tries them again. */
+const failed = new Set<string>();
+
+async function draw(bitmap: ImageBitmap, width: number, height: number, area?: Area) {
   const { x, y, width: from, height: tall } = area ?? { x: 0, y: 0, width: bitmap.width, height: bitmap.height };
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)));
   canvas.getContext("2d")!.drawImage(bitmap, x, y, from, tall, 0, 0, canvas.width, canvas.height);
@@ -41,7 +54,7 @@ function imagesOf(sdk: Sdk) {
       if (!scope.projectId) throw new Error("Choose a project before adding an image.");
       const { path, name } = await sdk.projects.attachments.upload({ projectId: scope.projectId, clientFile: file });
       const image = { projectId: scope.projectId, path, name };
-      urls.set(keyOf(image), Promise.resolve(URL.createObjectURL(file)));
+      remember(keyOf(image), Promise.resolve(URL.createObjectURL(file)));
       return image;
     },
 
@@ -49,23 +62,35 @@ function imagesOf(sdk: Sdk) {
     async bring({ scope }: PluginComposerApi, images: Image[]) {
       const { projectId } = scope;
       if (!projectId) return;
-      for (const image of images) {
+      const copy = async (image: Image) => {
         const key = keyOf({ ...image, projectId });
-        if (image.projectId === projectId || copied.has(key)) continue;
-        copied.add(key);
-        await sdk.projects.attachments.copy({ projectId, sourceProjectId: image.projectId, paths: [image.path] });
-      }
+        if (image.projectId === projectId || copies.has(key)) return;
+        const copying = sdk.projects.attachments.copy({ projectId, sourceProjectId: image.projectId, paths: [image.path] });
+        copies.set(key, copying);
+        try {
+          await copying;
+        } catch (error) {
+          copies.delete(key);
+          if (failed.has(key)) return;
+          failed.add(key);
+          throw error;
+        }
+      };
+      await Promise.all(images.map(copy));
     },
 
     /** An address to show the image from, in this window. */
     url(image: Image): Promise<string> {
       const key = keyOf(image);
       const known = urls.get(key);
-      if (known) return known;
+      if (known) {
+        remember(key, known);
+        return known;
+      }
       const loading = sdk.projects.attachments
         .read({ projectId: image.projectId, path: image.path })
         .then(({ bytes, mimeType }) => URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType })));
-      urls.set(key, loading);
+      remember(key, loading);
       loading.catch(() => urls.delete(key));
       return loading;
     },
@@ -73,9 +98,9 @@ function imagesOf(sdk: Sdk) {
     /** The image with a small copy of it, for a page that cannot load the image itself. */
     async shown(image: Image): Promise<ShownImage> {
       const blob = await (await fetch(await images.url(image))).blob();
-      const { width, height } = await createImageBitmap(blob);
-      const scale = Math.min(1, PREVIEW_HEIGHT / height);
-      return { image, preview: await dataUrl(await draw(blob, width * scale, height * scale)) };
+      const bitmap = await createImageBitmap(blob);
+      const scale = Math.min(1, PREVIEW_HEIGHT / bitmap.height);
+      return { image, preview: await dataUrl(await draw(bitmap, bitmap.width * scale, bitmap.height * scale)) };
     },
 
     /** A picture of part of a Browser tab. `viewport` is the page's width in the units of `area`. */
@@ -84,27 +109,37 @@ function imagesOf(sdk: Sdk) {
       const scale = width / viewport;
       const part = { x: area.x * scale, y: area.y * scale, width: area.width * scale, height: area.height * scale };
       const whole = new Blob([Uint8Array.from(atob(base64), (character) => character.charCodeAt(0))], { type: mimeType });
-      return new File([await draw(whole, part.width, part.height, part)], "screenshot.jpg", { type: "image/jpeg" });
+      const picture = await draw(await createImageBitmap(whole), part.width, part.height, part);
+      return new File([picture], "screenshot.jpg", { type: "image/jpeg" });
     },
   };
   return images;
 }
 
-/** The desktop window that has the tab: bb tells a tab's component its id, but not where it is. */
+/**
+ * The desktop window that has the tab: bb tells a tab's component its id, but not where it is. A thread that
+ * is open in two windows has the same tab in both, each with a page of its own.
+ */
 async function locate(sdk: Sdk, { threadId, tabId }: { threadId: string; tabId: string }) {
   const browsers = sdk.experimental_desktopBrowsers;
-  const inWindow = async (window: { hostId: string; instanceId: string; generation: string }) => {
-    const { tabs } = await browsers.listTabs({ ...window, threadId });
-    if (!tabs.some((tab) => tab.tabId === tabId)) throw new Error("Not in this window");
-    return { ...window, threadId, tabId };
-  };
   const onMachine = async ({ id: hostId }: { id: string }) => {
     const { instances } = await browsers.listInstances({ hostId });
-    return Promise.any(instances.map(({ instanceId, generation }) => inWindow({ hostId, instanceId, generation })));
+    const windows = await Promise.all(
+      instances.map(async ({ instanceId, generation }) => {
+        const { tabs } = await browsers.listTabs({ hostId, instanceId, generation, threadId });
+        return tabs.some((tab) => tab.tabId === tabId) ? [{ hostId, instanceId, generation, threadId, tabId }] : [];
+      }),
+    );
+    return windows.flat();
   };
-  return Promise.any((await sdk.hosts.list()).map(onMachine)).catch(() => {
-    throw new Error("bb could not find this Browser tab.");
-  });
+  const machines = (await sdk.hosts.list()).filter(({ status }) => status === "connected");
+  const found = (await Promise.allSettled(machines.map(onMachine))).flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+  if (found.length === 1) return found[0]!;
+  throw new Error(
+    found.length === 0
+      ? "bb could not find this Browser tab."
+      : "This thread is open in more than one bb window. Close it in the others to take a screenshot.",
+  );
 }
 
 export function useImages() {

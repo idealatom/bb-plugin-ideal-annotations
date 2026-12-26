@@ -6,10 +6,13 @@ import type { Annotator } from "./annotator";
 const SELECTION_MENU = '[role="group"][aria-label="Selection actions"]';
 const PLACE = "--ideal-annotations-menu";
 
+/** The box that places the menu. It takes clicks even when the menu in it is hidden. */
+const MENU_BOX = `[data-radix-popper-content-wrapper]:has(> ${SELECTION_MENU})`;
+
 const hidden = new CSSStyleSheet();
-hidden.replaceSync(`${SELECTION_MENU} { visibility: hidden !important }`);
+hidden.replaceSync(`${MENU_BOX}, ${SELECTION_MENU} { visibility: hidden !important }`);
 const placed = new CSSStyleSheet();
-placed.replaceSync(`[data-radix-popper-content-wrapper]:has(> ${SELECTION_MENU}) { transform: var(${PLACE}) !important }`);
+placed.replaceSync(`${MENU_BOX} { transform: var(${PLACE}) !important }`);
 
 function use(sheet: CSSStyleSheet, on: boolean) {
   if (document.adoptedStyleSheets.includes(sheet) === on) return;
@@ -24,9 +27,10 @@ export const inSelectionMenu = (element: Element) => element.closest(SELECTION_M
 
 /**
  * Keeps the menu where the mouse finished the selection, like the plugin's own buttons, until the returned
- * function is called. bb puts it at the first selected line, which can be far away.
+ * function is called. bb puts it at the first selected line, which can be far away. bb has the same menu in
+ * terminals and diffs, which `inChat` leaves out.
  */
-export function keepSelectionMenuAtPointer(beside: Annotator["beside"]) {
+export function keepSelectionMenuAtPointer(beside: Annotator["beside"], inChat: (range: Range) => boolean) {
   let range: Range | null = null;
   /** Where the mouse was let go, from the start of the selected text. */
   let point = { x: 0, y: 0 };
@@ -61,7 +65,7 @@ export function keepSelectionMenuAtPointer(beside: Annotator["beside"]) {
       const next = event.pointerType === "mouse" ? selected() : null;
       const start = next && [...next.getClientRects()].find(({ width, height }) => width > 0 && height > 0);
       if (start) point = { x: event.clientX - start.left, y: event.clientY - start.top };
-      follow(start ? next!.cloneRange() : null);
+      follow(start && inChat(next!) ? next!.cloneRange() : null);
     },
     listen,
   );
@@ -76,14 +80,21 @@ export function keepSelectionMenuAtPointer(beside: Annotator["beside"]) {
     },
     listen,
   );
-  document.addEventListener("scroll", place, listen);
-  window.addEventListener("resize", place, listen);
+  let placing = 0;
+  const placeSoon = () => {
+    if (!range) return;
+    cancelAnimationFrame(placing);
+    placing = requestAnimationFrame(place);
+  };
+  document.addEventListener("scroll", placeSoon, listen);
+  window.addEventListener("resize", placeSoon, listen);
   // The menu comes up after the selection is made, and changes size with its buttons.
-  const observer = new MutationObserver(place);
+  const observer = new MutationObserver(placeSoon);
   observer.observe(document.body, { childList: true, subtree: true });
 
   return () => {
     stop.abort();
+    cancelAnimationFrame(placing);
     observer.disconnect();
     use(placed, false);
     document.documentElement.style.removeProperty(PLACE);

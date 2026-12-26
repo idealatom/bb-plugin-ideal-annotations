@@ -9,11 +9,14 @@ import type { Color } from "./types";
 
 declare const __BB_PLUGIN_ID__: string;
 
-const PREFIX = "ideal-annotations/";
+const PREFIX = `${__BB_PLUGIN_ID__}/`;
 const iconId = (color: Color, icon: IconName | "comment" | "screenshot") => `${PREFIX}${color}-${icon}`;
 
 export const pillIcon = ({ reply, source }: Annotation) =>
   reply ? iconId(reply.color, reply.icon) : iconId(COMMENT_COLOR, source.kind === "screenshot" ? "screenshot" : "comment");
+
+/** The icon of a quick reply in bb's selection menu, by its place in the list. */
+export const replyIcon = (index: number) => `${PREFIX}reply-${index}`;
 
 /** Every icon a pill can have. */
 export const PILL_ICONS: { id: string; paths: string[] }[] = [

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAnnotator, type Annotator, type AnnotatorHost } from "../lib/annotator";
 import { COLORS } from "../lib/replies";
-import type { Mark } from "../lib/types";
+import type { Mark, Target } from "../lib/types";
 
 // jsdom has no layout, constructable sheets or highlights.
 class Sheet {
@@ -23,6 +23,8 @@ const host = (overrides: Partial<AnnotatorHost> = {}): AnnotatorHost => ({
   comment: { icon: [], color: "amber" },
   sideChat: { icon: [] },
   trustedOnly: false,
+  maxQuote: 1000,
+  onTooLong: vi.fn(),
   regionOf: () => ({ key: "doc", root: document.body, lines: true, hostMenu: false, sideChat: true }),
   rootsOf: () => [document.body],
   onReply: vi.fn(),
@@ -33,6 +35,11 @@ const host = (overrides: Partial<AnnotatorHost> = {}): AnnotatorHost => ({
 });
 
 let annotator: Annotator;
+const selected = () => {
+  let found: Target | null = null;
+  annotator.withSelection((target) => (found = target));
+  return found as Target | null;
+};
 beforeEach(() => {
   vi.stubGlobal("CSSStyleSheet", Sheet);
   vi.stubGlobal("Highlight", FakeHighlight);
@@ -109,7 +116,7 @@ describe("passages", () => {
     const pick = (selector: string, from: number, to: number) => {
       const text = document.querySelector(selector)!.firstChild!;
       getSelection()!.setBaseAndExtent(text, from, text, to);
-      return annotator.selectedTarget()!.context;
+      return selected()!.context;
     };
     render("<p>Before</p><ul><li id=a>go where <b>you</b> go<ul><li>nested</li></ul></li></ul><p id=b>all</p>");
     expect(pick("#a", 4, 8)).toEqual({ before: "go w", after: " you go" });
@@ -119,6 +126,33 @@ describe("passages", () => {
   it("leaves out buttons and line numbers", () => {
     render("<div data-gutter>1</div><p id=a>call</p><button>Copy</button><p id=b>me</p>");
     expect(select(["#a", 0], ["#b", 2]).quote).toBe("call\nme");
+  });
+
+  it("leaves out text that is not shown", () => {
+    render("<p id=a>one <span hidden>secret</span><span style='visibility:hidden'>unseen <i style='visibility:visible'>seen</i></span></p><p id=b>two</p>");
+    expect(select(["#a", 0], ["#b", 3]).quote).toBe("one seen\ntwo");
+  });
+
+  it("takes a selection that starts above the text, and gives the range of the text itself", () => {
+    document.body.innerHTML = "<div id=above> </div><section id=text><p id=a>first</p></section>";
+    const root = document.querySelector("#text")!;
+    const region = { key: "doc", root, lines: true, hostMenu: false, sideChat: true };
+    annotator = createAnnotator(host({ regionOf: (node) => (root.contains(node) ? region : null) }));
+    getSelection()!.setBaseAndExtent(document.querySelector("#above")!, 0, document.querySelector("#a")!.firstChild!, 5);
+    const { passage, range } = selected()!;
+    expect(passage.quote).toBe("first");
+    expect(root.contains(range.startContainer)).toBe(true);
+  });
+
+  it("says when too much is selected", () => {
+    document.body.innerHTML = `<p id=a>${"x".repeat(1001)}</p>`;
+    const onTooLong = vi.fn();
+    annotator = createAnnotator(host({ onTooLong }));
+    getSelection()!.selectAllChildren(document.querySelector("#a")!);
+    const run = vi.fn();
+    expect(annotator.withSelection(run)).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    expect(onTooLong).toHaveBeenCalledOnce();
   });
 
   it("starts at the text a selection really covers", () => {
@@ -146,6 +180,13 @@ describe("marks", () => {
     expect(words("green")).toEqual([]);
     annotator.setMarks([]);
     expect(document.body.innerHTML).toBe(before);
+  });
+
+  it("never writes a broken style for text without a place on screen", () => {
+    render("<p id=a>Use Kafka</p>");
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    annotator.setMarks([mark("1", "Use Kafka", "red")]);
+    expect(document.querySelector("#a")!.getAttribute("style")).not.toMatch(/Infinity|NaN|-\d/);
   });
 
   it("tints only the words when part of a line is marked", () => {
@@ -231,6 +272,21 @@ describe("the buttons", () => {
     expect(bar().hidden).toBe(false);
   });
 
+  it("read the text once while the pointer moves along a line, and not at all on a mark", async () => {
+    render("<p id=a>Use Postgres</p><p id=b>Use Kafka</p>");
+    const reads = vi.spyOn(document, "createTreeWalker");
+    for (let x = 10; x < 20; x++) move("#a", x, 10);
+    expect(reads).toHaveBeenCalledTimes(1);
+    document.querySelector("#a")!.firstChild!.nodeValue = "Use Postgres 17";
+    await Promise.resolve();
+    move("#a", 30, 10);
+    expect(reads).toHaveBeenCalledTimes(2);
+    annotator.setMarks([mark("1", "Use Kafka", "red")]);
+    reads.mockClear();
+    for (let x = 10; x < 20; x++) move("#b", x, 10);
+    expect(reads).not.toHaveBeenCalled();
+  });
+
   it("leave selected text to the host where it has a menu of its own", () => {
     document.body.innerHTML = "<p id=a>Use Postgres</p>";
     const region = { key: "doc", root: document.body, lines: true, sideChat: true };
@@ -271,6 +327,6 @@ describe("marked text", () => {
     render("<p id=a>Use Postgres</p>");
     annotator.setMarks([{ ...mark("1", "Use Postgres", "green"), reply: "Agree" }]);
     getSelection()!.selectAllChildren(document.querySelector("#a")!);
-    expect(annotator.selectedTarget()).toMatchObject({ id: "1" });
+    expect(selected()).toMatchObject({ id: "1" });
   });
 });

@@ -16,6 +16,7 @@ const DIFF_PATH_LABEL = "Copy path for ";
 const DIFF_PATH = `[aria-label^="${DIFF_PATH_LABEL}"]`;
 const CODE = "diffs-container";
 const SIDE_PANEL = '[data-panel-id$="secondary-panel"]';
+const PANE = "[data-split-pane-id]";
 
 /** A composer on screen: the marker is an empty element rendered inside it. */
 export type Surface = {
@@ -40,11 +41,19 @@ function outerElement(node: Node): Element | null {
 
 /** The composer closest to a node: a side chat's text goes to the side chat, a pane's to that pane. */
 export function surfaceOf(node: Node): Surface | null {
-  for (let element = outerElement(node); element; element = element.parentElement) {
-    for (const surface of surfaces) if (element.contains(surface.marker)) return surface;
+  const start = outerElement(node);
+  // A side chat next to a file, in a split side panel, does not get what is about the file.
+  const own = [...surfaces].filter(({ marker }) => !marker.closest(SIDE_PANEL) || marker.closest(PANE) === start?.closest(PANE));
+  for (let element = start; element; element = element.parentElement) {
+    for (const surface of own) if (element.contains(surface.marker)) return surface;
   }
   return null;
 }
+
+/** The same message or file can be on screen twice, so the key of a region says whose composer it goes to. */
+export const regionFor = ({ key }: PluginComposerApi, region: string) => `${key}\n${region}`;
+/** A region as it is stored: without the composer. */
+export const storedRegion = (region: string) => region.slice(region.indexOf("\n") + 1);
 
 type Place = { source: Source; container: Element };
 
@@ -103,7 +112,7 @@ export function regionOf(node: Node): Region | null {
   const root = textRoot(place.container);
   if (!root.contains(node)) return null;
   return {
-    key: regionKey(place),
+    key: regionFor(surface.composer, regionKey(place)),
     root,
     lines: root instanceof Element && root.matches(`${ROW}, ${MARKDOWN}`),
     hostMenu: place.source.kind === "message",
@@ -112,8 +121,9 @@ export function regionOf(node: Node): Region | null {
 }
 
 export function rootsOf(region: string): (Element | ShadowRoot)[] {
-  const [kind] = region.split(" ", 1);
-  const name = region.slice(kind!.length + 1);
+  const stored = storedRegion(region);
+  const [kind] = stored.split(" ", 1);
+  const name = stored.slice(kind!.length + 1);
   const all = (selector: string) => [...document.querySelectorAll(selector)];
   const containers = {
     message: () => all(`[data-timeline-row-id="${CSS.escape(name)}"]`),
@@ -127,7 +137,11 @@ export function rootsOf(region: string): (Element | ShadowRoot)[] {
     // A page in the Browser has its own annotator.
     page: () => [],
   }[kind as "message" | "file" | "diff" | "tab" | "page"]();
-  return [...new Set(containers.map(textRoot))];
+  const own = containers.filter((container) => {
+    const surface = surfaceOf(container);
+    return surface && regionFor(surface.composer, stored) === region;
+  });
+  return [...new Set(own.map(textRoot))];
 }
 
 /** Where a range was annotated, for the agent. */

@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { GRIP_ICON, ICONS } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 import { COLOR_NAMES, COLORS, ICON_NAMES, MAX_REPLIES, repliesSchema, type QuickReply } from "@/lib/replies";
-import { useQuickReplies, useSaveReplies } from "@/lib/store";
+import { useMissingReplies, useQuickReplies, useSaveReplies } from "@/lib/store";
 import { PathIcon } from "./PathIcon";
 
 type Row = QuickReply & { key: string };
@@ -17,6 +17,7 @@ const rowsOf = (replies: QuickReply[]): Row[] => replies.map((reply) => ({ ...re
 /** The table of quick replies on the plugin's settings page. */
 export function QuickReplySettings() {
   const saved = useQuickReplies();
+  useMissingReplies();
   const save = useSaveReplies();
   /** The table while it has changes that are not saved. */
   const [draft, setDraft] = useState<Row[] | null>(null);
@@ -49,8 +50,9 @@ export function QuickReplySettings() {
       const to = others.filter((row) => middle(row) < clientY).length;
       setDraft((current) => {
         const rows = current ?? rowsOf(saved!);
-        const row = rows.find((row) => row.key === key)!;
-        if (rows.indexOf(row) === to) return current;
+        const row = rows.find((row) => row.key === key);
+        // It can have been deleted in another window.
+        if (!row || rows.indexOf(row) === to) return current;
         const rest = rows.filter((other) => other !== row);
         return [...rest.slice(0, to), row, ...rest.slice(to)];
       });

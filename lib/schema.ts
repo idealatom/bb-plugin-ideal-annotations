@@ -7,8 +7,9 @@ export const MENTION_PROVIDER = "annotation";
 
 export const idSchema = z.string().regex(/^[\w-]{1,100}$/);
 
+export const MAX_QUOTE = 20_000;
 export const passageSchema = z.object({
-  quote: z.string().trim().min(1).max(20_000),
+  quote: z.string().trim().min(1).max(MAX_QUOTE),
   occurrence: z.number().int().min(0),
 });
 
@@ -37,7 +38,7 @@ export type Source = z.infer<typeof sourceSchema>;
 export const annotationSchema = passageSchema.extend({
   id: idSchema,
   /** Empty for a screenshot. */
-  quote: z.string().trim().max(20_000),
+  quote: z.string().trim().max(MAX_QUOTE),
   /** Key of the region to look for the passage in; see `Region`. */
   region: z.string().min(1).max(9000),
   source: sourceSchema,
@@ -81,6 +82,8 @@ export type PageRequest = z.infer<typeof pageRequestSchema>;
 
 /** What the user did in a Browser page. Page code cannot forge it, but it can shape the text. */
 const pageActionSchema = z.object({
+  /** For a comment, answered with whether it was saved: its form stays open until then. */
+  request: z.number().int().optional(),
   id: idSchema.nullable(),
   /** Null for a screenshot. */
   passage: passageSchema.nullable(),
@@ -99,5 +102,7 @@ export const pageMessageSchema = z.union([
   pageRequestSchema,
   /** The user picked an area of the page, or gave up. */
   z.object({ picking: z.literal(false) }),
+  /** More text was selected than an annotation can hold. */
+  z.object({ tooLong: z.literal(true) }),
 ]);
 export type PageMessage = z.input<typeof pageMessageSchema>;

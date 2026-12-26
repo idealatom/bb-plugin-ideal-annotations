@@ -1,16 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { experimental_showErrorToast as showErrorToast, useComposers, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { createAnnotator, type Annotator } from "@/lib/annotator";
-import { regionOf, reveal, rootsOf, sourceOf, surfaceOf } from "@/lib/app-host";
+import { regionFor, regionOf, reveal, rootsOf, sourceOf, storedRegion, surfaceOf } from "@/lib/app-host";
 import { attachedIds } from "@/lib/draft";
 import { COMMENT_ICON, SIDE_CHAT_ICON } from "@/lib/icons";
 import { useImages } from "@/lib/images";
 import { isOnCross, stylePills } from "@/lib/pills";
 import { buttonOf, COLORS, COMMENT_COLOR } from "@/lib/replies";
-import { hasComment, MENTION_PROVIDER, type Annotation } from "@/lib/schema";
+import { hasComment, MAX_QUOTE, MENTION_PROVIDER, type Annotation } from "@/lib/schema";
 import { inSelectionMenu, keepSelectionMenuAtPointer, showSelectionMenu } from "@/lib/selection-menu";
 import { threadOf, useSideChat } from "@/lib/side-chat";
-import { annotationFor, markOf, useAnnotations, useChange, useQuickReplies, useSync } from "@/lib/store";
+import { annotationFor, markOf, showTooLong, useAnnotations, useChange, useQuickReplies, useSync } from "@/lib/store";
 import type { Target } from "@/lib/types";
 import { CommentCard } from "./CommentCard";
 import { PillTooltip } from "./PillTooltip";
@@ -57,11 +57,22 @@ export function AppAnnotations() {
   const [preview] = useAnnotations(hovered ? [hovered.id] : []);
   useSync();
 
-  const composerWith = (id: string) => composers.find((composer) => attachedIds(composer).includes(id));
+  const isAttached = ({ key }: PluginComposerApi, id: string) =>
+    composers.some((composer) => composer.key === key && attachedIds(composer).includes(id));
+  const marks = useMemo(
+    () =>
+      composers.flatMap((composer) => {
+        const ids = attachedIds(composer);
+        return attached
+          .filter(({ id }) => ids.includes(id))
+          .map((annotation) => ({ ...markOf(annotation), region: regionFor(composer, annotation.region) }));
+      }),
+    [composers, attached],
+  );
 
   function forTarget({ id, passage, context, region, range }: Target) {
     const { composer } = surfaceOf(range.startContainer)!;
-    return { composer, annotation: annotationFor(id, passage, context, region.key, sourceOf(range)) };
+    return { composer, annotation: annotationFor(id, passage, context, storedRegion(region.key), sourceOf(range)) };
   }
   function openCard(target: Target) {
     const anchor = () => {
@@ -86,16 +97,15 @@ export function AppAnnotations() {
 
   // The annotator and the listeners live as long as the window; they reach
   // the current render through this.
-  const current = { replies, openCard, openSideChat, forTarget, change, focus, composerWith, attached };
+  const current = { replies, openCard, openSideChat, forTarget, change, focus, attached };
   const latest = useRef(current);
   latest.current = current;
 
   useEffect(() => {
-    const reply = (target: Target, name: string) => {
+    const reply = async (target: Target, name: string) => {
       const { forTarget, change, focus, replies } = latest.current;
       const { composer, annotation } = forTarget(target);
-      change.reply(composer, annotation, replies!.find((reply) => reply.name === name)!);
-      focus(composer);
+      if (await change.reply(composer, annotation, replies!.find((reply) => reply.name === name)!)) focus(composer);
     };
     const created = createAnnotator({
       theme: THEME,
@@ -104,6 +114,8 @@ export function AppAnnotations() {
       comment: { icon: COMMENT_ICON, color: COMMENT_COLOR },
       sideChat: { icon: SIDE_CHAT_ICON },
       trustedOnly: false,
+      maxQuote: MAX_QUOTE,
+      onTooLong: showTooLong,
       regionOf,
       rootsOf,
       onSelectionBar: (shown) => showSelectionMenu(!shown),
@@ -120,30 +132,34 @@ export function AppAnnotations() {
     });
     annotator.current = created;
     onSelectionReply = (name) => {
-      const target = created.selectedTarget();
-      if (target) reply(target, name);
-      else showErrorToast({ error: null, fallbackMessage: "Only text inside one reply can be annotated" });
+      if (!created.withSelection((target) => void reply(target, name))) {
+        showErrorToast({ error: null, fallbackMessage: "Only text inside one reply can be annotated" });
+      }
     };
     const unstylePills = stylePills();
-    const releaseMenu = keepSelectionMenuAtPointer(created.beside);
+    const releaseMenu = keepSelectionMenuAtPointer(
+      created.beside,
+      (range) => !!(regionOf(range.startContainer) ?? regionOf(range.endContainer))?.hostMenu,
+    );
 
     const stop = new AbortController();
     // bb's own "Add to chat" over a selection opens the comment too, instead of pasting the quote.
     const onNativeButton = (event: MouseEvent) => {
       const button = event.target instanceof Element ? event.target.closest("button") : null;
       if (button?.textContent?.trim() !== NATIVE_LABEL || !inSelectionMenu(button)) return;
-      const target = created.selectedTarget();
-      if (!target) return;
+      const open = (target: Target) => {
+        document.getSelection()?.removeAllRanges();
+        latest.current.openCard(target);
+      };
+      if (!created.withSelection(open)) return;
       event.preventDefault();
       event.stopPropagation();
-      document.getSelection()?.removeAllRanges();
-      latest.current.openCard(target);
     };
     const onPillClick = (event: MouseEvent) => {
       const hit = pillId(event.target);
       const annotation = hit && latest.current.attached.find(({ id }) => id === hit.id);
-      const composer = annotation && latest.current.composerWith(annotation.id);
-      if (!hit || !composer || !hit.pill.closest("[contenteditable='true']")) return;
+      const composer = hit?.pill.closest("[contenteditable='true']") && surfaceOf(hit.pill)?.composer;
+      if (!hit || !annotation || !composer) return;
       event.preventDefault();
       if (isOnCross(hit.pill, event)) {
         setHovered(null);
@@ -162,6 +178,9 @@ export function AppAnnotations() {
       setHovered((current) => (current?.pill === next?.pill ? current : next));
     };
     window.addEventListener("click", onNativeButton, { capture: true, signal: stop.signal });
+    // On touch bb acts when the finger is lifted, before there is a click.
+    const onTouchUp = (event: PointerEvent) => event.pointerType !== "mouse" && onNativeButton(event);
+    window.addEventListener("pointerup", onTouchUp, { capture: true, signal: stop.signal });
     document.addEventListener("click", onPillClick, { signal: stop.signal });
     document.addEventListener("pointerover", onPointerOver, { passive: true, signal: stop.signal });
     return () => {
@@ -176,7 +195,7 @@ export function AppAnnotations() {
   }, []);
 
   useEffect(() => annotator.current?.setReplies((replies ?? []).map(buttonOf)), [replies]);
-  useEffect(() => annotator.current?.setMarks(attached.map(markOf)), [attached]);
+  useEffect(() => annotator.current?.setMarks(marks), [marks]);
   useEffect(() => {
     for (const composer of composers) {
       const ids = attachedIds(composer);
@@ -191,22 +210,24 @@ export function AppAnnotations() {
       {editing && (
         <CommentCard
           key={editing.annotation.id}
-          mode={composerWith(editing.annotation.id) ? "edit" : "create"}
+          mode={isAttached(editing.composer, editing.annotation.id) ? "edit" : "create"}
           quote={editing.annotation.quote}
           initialBody={editing.annotation.comment}
           initialImages={editing.annotation.images}
+          screenshot={editing.annotation.source.kind === "screenshot"}
           onUpload={(file) => images.upload(editing.composer, file)}
           anchor={editing.anchor}
           onCancel={closeCard}
           onDelete={
-            composerWith(editing.annotation.id) &&
-            (() => {
-              change.remove(editing.composer, editing.annotation);
-              closeCard();
-            })
+            isAttached(editing.composer, editing.annotation.id)
+              ? () => {
+                  change.remove(editing.composer, editing.annotation);
+                  closeCard();
+                }
+              : undefined
           }
-          onSubmit={(comment, images) => {
-            change.save(editing.composer, { ...editing.annotation, comment, images });
+          onSubmit={async (comment, images) => {
+            if (!(await change.save(editing.composer, { ...editing.annotation, comment, images }))) return;
             closeCard();
             focus(editing.composer);
           }}

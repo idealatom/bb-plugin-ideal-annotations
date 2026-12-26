@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_showErrorToast as showErrorToast,
   experimental_useAppPanel as useAppPanel,
+  experimental_useCodeTheme as useCodeTheme,
   useComposer,
   type ExperimentalPluginBrowserToolbarActionProps,
 } from "@get-bb/plugin-sdk/app";
@@ -14,18 +15,19 @@ import {
   answerExpression,
   disposeExpression,
   fileExpression,
+  installedExpression,
   installExpression,
   PAGE_REGION,
   toggleAreaExpression,
   updateExpression,
 } from "@/lib/page";
-import { MAX_IMAGES, pageMessageSchema, type PageRequest } from "@/lib/schema";
+import { MAX_IMAGES, MAX_QUOTE, pageMessageSchema, type PageRequest } from "@/lib/schema";
 import { threadOf, useSideChat } from "@/lib/side-chat";
-import { annotationFor, markOf, useAnnotations, useChange, useQuickReplies } from "@/lib/store";
+import { annotationFor, markOf, showTooLong, useAnnotations, useChange, useQuickReplies } from "@/lib/store";
 import type { ShownImage } from "@/lib/types";
 import { PathIcon } from "./PathIcon";
 
-/** bb reports no page loads, so the page is asked this often whether it still has the annotator. */
+/** bb reports no page loads, so the page is asked this often whether it still has the annotator (ms). */
 const CHECK_INTERVAL = 1000;
 
 const withoutHash = (url: string) => url.split("#")[0]!;
@@ -49,6 +51,17 @@ function pageTheme() {
   return theme;
 }
 
+function usePageTheme() {
+  const { mode, name } = useCodeTheme();
+  const [theme, setTheme] = useState(pageTheme);
+  useEffect(() => {
+    // bb's own colors change with the next frame.
+    const frame = requestAnimationFrame(() => setTheme(pageTheme()));
+    return () => cancelAnimationFrame(frame);
+  }, [mode, name]);
+  return theme;
+}
+
 /** The screenshot button; also keeps the annotator running in this tab's page. */
 export function PageAnnotations({ experimental_page: page, url, threadId, tabId }: ExperimentalPluginBrowserToolbarActionProps) {
   const composer = useComposer();
@@ -58,6 +71,7 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
   const replies = useQuickReplies();
   const change = useChange();
   const images = useImages();
+  const theme = usePageTheme();
   const [picking, setPicking] = useState(false);
   const attached = useAnnotations(attachedIds(composer));
   const marks = useMemo(
@@ -86,12 +100,14 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
     () =>
       page?.onMessage((data) => {
         const parsed = pageMessageSchema.safeParse(data);
-        if (!parsed.success) return;
+        if (!parsed.success) return showErrorToast({ error: parsed.error, fallbackMessage: "This page cannot be annotated" });
         const message = parsed.data;
         const { composer, panel, askSideChat, thread, replies, change, imageFor } = latest.current;
         if ("picking" in message) return setPicking(false);
+        if ("tooLong" in message) return showTooLong();
+        const { request } = message;
+        const answer = (value: ShownImage | boolean | null) => void page.evaluate(answerExpression(request!, value)).catch(() => {});
         if ("ask" in message) {
-          const answer = (shown: ShownImage | null) => void page.evaluate(answerExpression(message.request, shown)).catch(() => {});
           imageFor(message).then(answer, (error: unknown) => {
             showErrorToast({ error, fallbackMessage: "Could not add the image" });
             answer(null);
@@ -101,52 +117,70 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
         const { id, passage, context, page: source, action } = message;
         const kind = passage ? "page" : "screenshot";
         const annotation = annotationFor(id, passage, context, PAGE_REGION, { kind, ...source });
-        if (action.kind === "comment") change.save(composer, { ...annotation, comment: action.text, images: action.images });
+        if (action.kind === "comment") void change.save(composer, { ...annotation, comment: action.text, images: action.images }).then(answer);
         else if (action.kind === "remove") change.remove(composer, annotation);
         else if (action.kind === "side-chat") {
           if (thread) void askSideChat(panel, thread, annotation);
         } else {
           const reply = replies?.find(({ name }) => name === action.name);
-          if (reply) change.reply(composer, annotation, reply);
+          if (reply) void change.reply(composer, annotation, reply);
         }
       }),
     [page],
   );
 
+  const update = useMemo(
+    () => updateExpression({ theme, replies: (replies ?? []).map(buttonOf), marks, sideChat: thread !== null }),
+    [theme, replies, marks, thread],
+  );
+  const wanted = useRef(update);
+  wanted.current = update;
+  const sync = useRef(() => {});
+
   useEffect(() => {
     if (!page) return;
-    const update = updateExpression({ replies: (replies ?? []).map(buttonOf), marks, sideChat: thread !== null });
-    let running = false;
-    const sync = async () => {
+    let [running, stopped] = [false, false];
+    /** The update the page has. */
+    let sent = "";
+    sync.current = async () => {
       if (running) return;
       running = true;
       try {
-        if (await page.evaluate(update)) return;
-        const installed = await page.evaluate(
-          installExpression({
-            theme: pageTheme(),
+        if (!(await page.evaluate(installedExpression))) {
+          sent = "";
+          if (stopped) return;
+          // A page that has just loaded has no picker.
+          setPicking(false);
+          const install = installExpression({
             colors: COLORS,
             comment: { icon: COMMENT_ICON, color: COMMENT_COLOR },
             sideChat: { icon: SIDE_CHAT_ICON },
+            maxQuote: MAX_QUOTE,
             imageIcon: IMAGE_ICON,
             maxImages: MAX_IMAGES,
-          }),
-        );
-        // A page that has just loaded has no picker.
-        setPicking(false);
-        if (installed) await page.evaluate(update);
+          });
+          if (!(await page.evaluate(install))) return;
+        }
+        while (!stopped && sent !== wanted.current) {
+          const next = wanted.current;
+          if (!(await page.evaluate(next))) return;
+          sent = next;
+        }
       } catch {
         // The tab is navigating or gone; the next check tells which.
       } finally {
         running = false;
       }
     };
-    void sync();
-    const timer = setInterval(sync, CHECK_INTERVAL);
-    return () => clearInterval(timer);
-  }, [page, url, replies, marks, thread]);
-
-  useEffect(() => () => void page?.evaluate(disposeExpression).catch(() => {}), [page]);
+    const timer = setInterval(() => sync.current(), CHECK_INTERVAL);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      sync.current = () => {};
+      void page.evaluate(disposeExpression).catch(() => {});
+    };
+  }, [page]);
+  useEffect(() => sync.current(), [page, url, update]);
 
   if (!page) return null;
   const toggle = () => page.evaluate(toggleAreaExpression).then((on) => setPicking(on === true), () => {});
