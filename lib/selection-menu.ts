@@ -51,7 +51,10 @@ export function keepSelectionMenuAtPointer(beside: Annotator["beside"], inChat: 
     move(Math.round(at.left - zero.left), Math.round(at.top - zero.top));
   }
   function follow(next: Range | null) {
+    if (!next && !range) return;
     range = next;
+    if (range) observer.observe(document.body, { childList: true, subtree: true });
+    else observer.disconnect();
     use(placed, range !== null);
     place();
   }
@@ -90,7 +93,6 @@ export function keepSelectionMenuAtPointer(beside: Annotator["beside"], inChat: 
   window.addEventListener("resize", placeSoon, listen);
   // The menu comes up after the selection is made, and changes size with its buttons.
   const observer = new MutationObserver(placeSoon);
-  observer.observe(document.body, { childList: true, subtree: true });
 
   return () => {
     stop.abort();

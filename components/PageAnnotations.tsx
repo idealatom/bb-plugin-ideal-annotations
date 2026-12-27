@@ -124,7 +124,7 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
         const { id, passage, context, page: source, action } = message;
         const kind = passage ? "page" : "screenshot";
         const annotation = annotationFor(id, passage, context, PAGE_REGION, { kind, ...source });
-        if (action.kind === "comment") void change.save(composer, { ...annotation, comment: action.text, images: action.images }).then(answer);
+        if (action.kind === "comment") void change.comment(composer, annotation, action.text, action.images).then(answer);
         else if (action.kind === "remove") change.remove(composer, annotation);
         else if (action.kind === "side-chat") {
           if (thread) void askSideChat(panel, thread, annotation);

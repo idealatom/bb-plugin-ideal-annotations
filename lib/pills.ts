@@ -29,16 +29,17 @@ export function pillIcon({ reply, source }: Annotation) {
 /** The icon of a quick reply in bb's selection menu, by its place in the list. */
 export const replyIcon = (index: number) => `${PREFIX}reply-${index}`;
 
-/** Keep the original names for chat and for pills in messages sent before source icons. */
-export const PILL_ICONS: { id: string; paths: string[]; source?: string[] }[] = [
-  { id: iconId(COMMENT_COLOR, "comment"), paths: COMMENT_ICON },
-  { id: iconId(COMMENT_COLOR, "screenshot"), paths: SCREENSHOT_ICON },
-  ...COLOR_NAMES.flatMap((color) => ICON_NAMES.map((icon) => ({ id: iconId(color, icon), paths: ICONS[icon] }))),
-].flatMap(({ id, paths }) => [
-  { id, paths },
-  { id: `${id}-file`, paths, source: ICONS["file-text"] },
-  { id: `${id}-browser`, paths, source: ICONS.globe },
-]);
+/** bb stores names in sent messages. Register them all without keeping a second catalog. */
+export function* pillIcons() {
+  function* variants(id: string, paths: string[]) {
+    yield { id, paths, source: undefined };
+    yield { id: `${id}-file`, paths, source: ICONS["file-text"] };
+    yield { id: `${id}-browser`, paths, source: ICONS.globe };
+  }
+  yield* variants(iconId(COMMENT_COLOR, "comment"), COMMENT_ICON);
+  yield* variants(iconId(COMMENT_COLOR, "screenshot"), SCREENSHOT_ICON);
+  for (const color of COLOR_NAMES) for (const icon of ICON_NAMES) yield* variants(iconId(color, icon), ICONS[icon]);
+}
 
 /** The cross and the space around it, at the right end of a pill. */
 const CROSS_WIDTH = 20;

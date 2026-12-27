@@ -129,11 +129,12 @@ export function hoverNode(node: Node, { clientX, clientY }: PointerEvent): Node 
 }
 
 export function regionOf(node: Node): Region | null {
-  const surface = surfaceOf(node);
-  const place = surface && placeOf(node);
+  const place = placeOf(node);
   if (!place) return null;
   const root = textRoot(place.container);
   if (!root.contains(node)) return null;
+  const surface = surfaceOf(node);
+  if (!surface) return null;
   return {
     key: regionFor(surface.composer, regionKey(place)),
     root,

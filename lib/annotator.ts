@@ -177,6 +177,7 @@ export function createAnnotator(host: AnnotatorHost) {
   /** The first and last character of a passage in the text. */
   function locate({ quote, occurrence, line }: Passage & Pick<Mark, "line">, page: PageText): [first: number, last: number] | null {
     const needle = quote.replace(/\s+/g, " ").trim();
+    if (!needle) return null;
     const repeats: number[] = [];
     for (let at = page.text.indexOf(needle); at >= 0; at = page.text.indexOf(needle, at + 1)) repeats.push(at);
     let at = repeats[occurrence];
@@ -267,13 +268,22 @@ export function createAnnotator(host: AnnotatorHost) {
     [${HOVERED_LINE}] { cursor: pointer !important }
     ::highlight(${FOCUS}) { background-color: rgb(${RGB.gray} / 0.22) }
   `);
-  /** Text is styled by the tree it is in, so a source viewer's shadow root needs the sheet too. */
-  function adopt(root: Node) {
-    const tree = root.getRootNode() as Document | ShadowRoot;
-    if (!tree.adoptedStyleSheets.includes(sheet)) tree.adoptedStyleSheets = [...tree.adoptedStyleSheets, sheet];
-    trees.add(tree);
+  const roots = new Map<string, (Element | ShadowRoot)[]>();
+  let trees = new Set<Document | ShadowRoot>();
+
+  /** A file viewer's shadow tree needs our styles only while it has marks or an open comment. */
+  function updateSheets() {
+    const next = new Set<Document | ShadowRoot>();
+    for (const group of roots.values()) for (const root of group) next.add(root.getRootNode() as Document | ShadowRoot);
+    if (held?.startContainer.isConnected) next.add(held.startContainer.getRootNode() as Document | ShadowRoot);
+    for (const tree of trees) {
+      if (!next.has(tree)) tree.adoptedStyleSheets = tree.adoptedStyleSheets.filter((other) => other !== sheet);
+    }
+    for (const tree of next) {
+      if (!trees.has(tree)) tree.adoptedStyleSheets = [...tree.adoptedStyleSheets, sheet];
+    }
+    trees = next;
   }
-  const trees = new Set<Document | ShadowRoot>();
 
   /** One mark's part of one line, measured from the top of the line; `outset` is how far left of the line it starts. */
   type Strip = {
@@ -317,6 +327,11 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   function paint() {
+    observer.disconnect();
+    clearTimeout(paintTimer);
+    paintTimer = undefined;
+    textChanged = false;
+    roots.clear();
     painted.clear();
     strips = [];
     const byRegion = new Map<string, Mark[]>();
@@ -324,8 +339,10 @@ export function createAnnotator(host: AnnotatorHost) {
     for (const mark of all) byRegion.set(mark.region, [...(byRegion.get(mark.region) ?? []), mark]);
     const words = new Map<string, Range[]>();
     for (const [region, group] of byRegion) {
-      for (const root of host.rootsOf(region)) {
-        adopt(root);
+      const groupRoots = host.rootsOf(region);
+      roots.set(region, groupRoots);
+      for (const root of groupRoots) {
+        if (root instanceof ShadowRoot) observer.observe(root, changes);
         const page = readText(root);
         for (const { id, color, ...passage } of group) {
           const found = locate(passage, page);
@@ -338,6 +355,8 @@ export function createAnnotator(host: AnnotatorHost) {
         }
       }
     }
+    if (roots.size || target) observer.observe(document.body, changes);
+    updateSheets();
     for (const color of Object.keys(RGB)) highlight(markName(color), words.get(color) ?? []);
     paintLines();
     paintHovered();
@@ -450,12 +469,21 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   function paintHeld() {
-    if (held) adopt(held.startContainer);
+    updateSheets();
     highlight(FOCUS, held ? [held] : []);
   }
 
+  /** A hovered line needs its quote and occurrence only when a button is pressed. */
+  type ButtonTarget = Omit<Target, "passage"> & { passage: Passage | null };
+
   /** The attached annotation this target stands for. */
-  function markOf({ id, region, passage, range }: Target): Mark | undefined {
+  function markOf({ id, region, passage, range }: ButtonTarget): Mark | undefined {
+    if (!passage) {
+      // Right of a table the pointer misses the highlight. Match only an entire single row.
+      const row = strips.find((strip) => strip.whole && strip.line === range.startContainer &&
+        painted.get(strip.id)?.some((marked) => sameRange(marked, strip.range)));
+      return row && marks.find((mark) => mark.id === row.id && mark.region === region.key);
+    }
     const isHere = (mark: Mark) =>
       mark.line
         ? painted.get(mark.id)?.some((marked) => sameRange(marked, range))
@@ -464,9 +492,10 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   /** The mark at a point; marked words win over the marked line they are in. */
-  function markAt(x: number, y: number): { id: string; range: Range; whole: boolean } | null {
+  function markAt(root: Node, x: number, y: number): { id: string; range: Range; whole: boolean } | null {
+    if (!painted.size) return null;
     const hits = [...painted].flatMap(([id, ranges]) => {
-      const range = ranges.find((candidate) =>
+      const range = ranges.find((candidate) => root.contains(candidate.startContainer) &&
         rectsOf(candidate).some((rect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom),
       );
       return range ? [{ id, range, whole: strips.some((strip) => strip.id === id && strip.whole) }] : [];
@@ -474,6 +503,7 @@ export function createAnnotator(host: AnnotatorHost) {
     if (hits.length > 0) return hits.find(({ whole }) => !whole) ?? hits[0]!;
     // The bar, and all of a line marked as a whole, belong to the mark too.
     const strip = strips.find(({ line, whole, top, height, outset }) => {
+      if (!root.contains(line)) return false;
       const box = line.getBoundingClientRect();
       const left = box.left - outset;
       const right = whole ? box.right : left + GUTTER;
@@ -505,7 +535,8 @@ export function createAnnotator(host: AnnotatorHost) {
       all: unset; box-sizing: border-box; display: grid; place-items: center; min-width: 28px; height: 26px;
       padding: 0 6px; border-radius: 6px; cursor: pointer;
     }
-    .bar button:hover { background: ${host.theme.hover}; color: ${host.theme.text} }
+    .bar button:enabled:hover { background: ${host.theme.hover}; color: ${host.theme.text} }
+    .bar button:disabled { opacity: 0.4; cursor: not-allowed }
     .bar button:focus-visible { outline: 2px solid ${host.theme.muted} }
     .bar button[aria-pressed="true"] { color: rgb(var(--color)); background: rgb(var(--color) / 0.16) }
     .bar button[hidden] { display: none }
@@ -522,7 +553,7 @@ export function createAnnotator(host: AnnotatorHost) {
   document.body.append(layer);
 
   let replies: ReplyButton[] = [];
-  let target: Target | null = null;
+  let target: ButtonTarget | null = null;
   /** Text is selected, so hovering shows nothing. */
   let selected = false;
   /**
@@ -569,16 +600,16 @@ export function createAnnotator(host: AnnotatorHost) {
     const button = addButton(icon, label, run);
     button.style.setProperty("--color", RGB[color]);
     updates.push((mark) => button.setAttribute("aria-pressed", String(!!mark && pressed(mark))));
+    return button;
   }
 
   /** Runs a button for the current target, saying which annotation it already has. */
   function act(run: (target: Target) => void) {
     if (!target) return;
-    const id = markOf(target)?.id ?? null;
-    // Part of a hovered line can have been hidden since the pointer came to it.
-    const passage = id || selected ? target.passage : passageOf(target.range, target.region.root);
+    const passage = target.passage ?? passageOf(target.range, target.region.root);
     if (!passage) return hide();
-    const acted = { ...target, id, passage };
+    const acted = { ...target, passage };
+    acted.id = markOf(acted)?.id ?? null;
     if (selected) {
       // The passage is captured; clearing the selection also closes bb's own menu over it.
       selection()?.removeAllRanges();
@@ -596,7 +627,13 @@ export function createAnnotator(host: AnnotatorHost) {
     bar.replaceChildren();
     updates = [];
     for (const { icon, name, color } of replies) {
-      addToggle(icon, name, color, (mark) => mark.reply === name, (acted) => host.onReply(acted, name));
+      const button = addToggle(icon, name, color, (mark) => mark.reply === name, (acted) => host.onReply(acted, name));
+      updates.push((mark) => {
+        const disabled = !!mark && hasComment(mark);
+        if (button.disabled === disabled) return;
+        button.disabled = disabled;
+        button.title = disabled ? "Delete the comment first to use a quick reply." : name;
+      });
     }
     addToggle(host.comment.icon, "Comment", host.comment.color, hasComment, host.onComment);
     const sideChat = addButton(host.sideChat.icon, "Ask in side chat", host.onSideChat);
@@ -608,15 +645,16 @@ export function createAnnotator(host: AnnotatorHost) {
   function refresh() {
     const mark = target ? markOf(target) : undefined;
     for (const update of updates) update(mark);
-    if (target && !target.range.startContainer.isConnected) hide();
+    if (target && (!target.region.root.isConnected || target.range.collapsed)) hide();
     place();
   }
 
-  function show(next: Target, options: { selected: boolean; at: { x: number; y: number } | null }) {
+  function show(next: ButtonTarget, options: { selected: boolean; at: { x: number; y: number } | null }) {
     stay();
+    if (!target && !roots.size) observer.observe(document.body, changes);
     target = next;
     selected = options.selected;
-    const [start] = rectsOf(next.range);
+    const start = options.at && rectsOf(next.range)[0];
     near = options.at && start ? { x: options.at.x - start.left, y: options.at.y - start.top } : null;
     bar.hidden = false;
     if (selected) host.onSelectionBar?.(true);
@@ -625,6 +663,7 @@ export function createAnnotator(host: AnnotatorHost) {
 
   function hide() {
     stay();
+    if (!roots.size) observer.disconnect();
     if (selected && target) host.onSelectionBar?.(false);
     target = null;
     selected = false;
@@ -709,12 +748,12 @@ export function createAnnotator(host: AnnotatorHost) {
   let paintTimer: ReturnType<typeof setTimeout> | undefined;
   let pressed = false;
   /** Where the user last pressed; a selection inside a shadow root is only readable from that root. */
-  let lastNode: Node = document.body;
+  let lastTree: WeakRef<ShadowRoot> | undefined;
 
   const nodeAt = (event: Event) => event.composedPath()[0] as Node;
 
   function selection(): Selection | null {
-    const root = lastNode.getRootNode();
+    const root = lastTree?.deref();
     // Chromium only; elsewhere the document's selection reports the shadow host.
     const inside = root instanceof ShadowRoot && "getSelection" in root ? (root.getSelection as () => Selection | null)() : null;
     return inside && !inside.isCollapsed ? inside : document.getSelection();
@@ -749,34 +788,25 @@ export function createAnnotator(host: AnnotatorHost) {
     }
   }
 
-  function hoveredTarget(event: PointerEvent): (Target & { part: boolean }) | null {
+  function hoveredTarget(event: PointerEvent): (ButtonTarget & { part: boolean }) | null {
     const pointed = nodeAt(event);
     const node = host.hoverNode ? host.hoverNode(pointed, event) : pointed;
     const region = host.regionOf(node);
     if (!region) return null;
-    const hit = markAt(event.clientX, event.clientY);
+    const hit = markAt(region.root, event.clientX, event.clientY);
     const mark = hit && marks.find(({ id }) => id === hit.id);
     if (mark) return { region, passage: mark, context: null, range: hit.range, id: mark.id, part: !hit.whole };
     const range = region.lines ? lineAt(node, region.root) : null;
-    if (!range) return null;
-    // Reading the text takes long, and the pointer mostly moves along one line.
-    if (lastLine?.region !== region.key || !sameRange(lastLine.range, range)) {
-      lastLine = { region: region.key, range, passage: passageOf(range, region.root) };
-    }
-    const { passage } = lastLine;
-    return passage && { region, passage, context: null, range, id: null, part: false };
+    if (!range || !range.toString().trim()) return null;
+    return { region, passage: null, context: null, range, id: null, part: false };
   }
 
-  /** The line that was last under the pointer, until the text changes. */
-  let lastLine: { region: string; range: Range; passage: Passage | null } | null = null;
   const sameRange = (a: Range, b: Range) =>
     a.startContainer === b.startContainer && a.startOffset === b.startOffset &&
     a.endContainer === b.endContainer && a.endOffset === b.endOffset;
 
-  const onTarget = ({ region, passage }: Target) =>
-    target?.region.key === region.key &&
-    target.passage.quote === passage.quote &&
-    target.passage.occurrence === passage.occurrence;
+  const onTarget = ({ region, range }: ButtonTarget) =>
+    target?.region.key === region.key && sameRange(target.range, range);
 
   /** Between the target and its buttons, where the pointer may cross other text. */
   function reaching({ clientX, clientY }: PointerEvent): boolean {
@@ -816,7 +846,8 @@ export function createAnnotator(host: AnnotatorHost) {
   function onPointerDown(event: PointerEvent) {
     if (shown) reveal(null);
     if (event.composedPath().includes(layer)) return;
-    lastNode = nodeAt(event);
+    const root = nodeAt(event).getRootNode();
+    lastTree = root instanceof ShadowRoot ? new WeakRef(root) : undefined;
     pressed = true;
     hide();
   }
@@ -839,7 +870,7 @@ export function createAnnotator(host: AnnotatorHost) {
     const node = nodeAt(event);
     if (node instanceof Element && node.closest("a, button, input, textarea, select, [contenteditable]")) return;
     const region = host.regionOf(node);
-    const hit = region && markAt(event.clientX, event.clientY);
+    const hit = region && markAt(region.root, event.clientX, event.clientY);
     const mark = hit && marks.find(({ id }) => id === hit.id);
     if (!mark) return;
     // A quick reply has nothing to edit, so a click takes it back.
@@ -849,20 +880,33 @@ export function createAnnotator(host: AnnotatorHost) {
 
   let placing = 0;
   function onScroll() {
+    if (!target) return;
     cancelAnimationFrame(placing);
     placing = requestAnimationFrame(place);
   }
 
-  const observer = new MutationObserver(() => {
-    lastLine = null;
-    if (marks.length === 0 && !shown && !target) return;
+  const changes = { childList: true, subtree: true, characterData: true };
+  // A region can be mounted twice, or disappear and come back as the user scrolls.
+  function rootsChanged() {
+    for (const [key, previous] of roots) {
+      const current = host.rootsOf(key);
+      if (current.length !== previous.length || current.some((root, i) => root !== previous[i])) return true;
+    }
+    return false;
+  }
+  let textChanged = false;
+  const observer = new MutationObserver((records) => {
+    for (const group of roots.values()) {
+      if (textChanged) break;
+      textChanged = group.some((root) => records.some(({ target }) => root.contains(target)));
+    }
     if (paintTimer !== undefined) return;
     paintTimer = setTimeout(() => {
       paintTimer = undefined;
-      paint();
+      if (textChanged || rootsChanged()) paint();
+      else if (target) refresh();
     }, REPAINT_DELAY);
   });
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 
   const stop = new AbortController();
   const listen = { capture: true, passive: true, signal: stop.signal };
@@ -901,8 +945,17 @@ export function createAnnotator(host: AnnotatorHost) {
       drawButtons();
     },
     setMarks(next: Mark[]) {
+      // Typing in a composer and opening unrelated tooltips also produce fresh arrays.
+      // A changed reply or comment can update the buttons without locating the text again.
+      const sameHighlights = next.length === marks.length && next.every((mark, index) => {
+        const old = marks[index]!;
+        return mark.id === old.id && mark.region === old.region && mark.color === old.color &&
+          mark.quote === old.quote && mark.occurrence === old.occurrence &&
+          mark.line?.number === old.line?.number && mark.line?.before === old.line?.before;
+      });
       marks = next;
-      paint();
+      if (!sameHighlights) paint();
+      else if (target) refresh();
     },
     /** Keeps a passage emphasized, and the buttons away, while its comment is open. */
     hold(range: Range | null) {

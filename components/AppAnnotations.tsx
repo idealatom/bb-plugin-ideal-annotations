@@ -4,7 +4,7 @@ import { createAnnotator, type Annotator } from "@/lib/annotator";
 import { hoverNode, regionFor, regionOf, rootsOf, sourceOf, storedRegion, surfaceOf } from "@/lib/app-host";
 import { attachedIds } from "@/lib/draft";
 import { COMMENT_ICON, SIDE_CHAT_ICON } from "@/lib/icons";
-import { useImages } from "@/lib/images";
+import { releaseImages, useImages } from "@/lib/images";
 import { useOrigin } from "@/lib/origin";
 import { isOnCross, stylePills } from "@/lib/pills";
 import { buttonOf, COLORS, COMMENT_COLOR } from "@/lib/replies";
@@ -70,7 +70,7 @@ export function AppAnnotations() {
       composers.flatMap((composer) => {
         const ids = attachedIds(composer);
         return attached
-          .filter(({ id }) => ids.includes(id))
+          .filter(({ id, source }) => ids.includes(id) && source.kind !== "page" && source.kind !== "screenshot")
           .map((annotation) => ({ ...markOf(annotation), region: regionFor(composer, annotation.region) }));
       }),
     [composers, attached],
@@ -212,6 +212,7 @@ export function AppAnnotations() {
       stop.abort();
       showSelectionMenu(true);
       releaseMenu();
+      releaseImages();
       unstylePills();
       created.dispose();
       annotator.current = null;
@@ -227,7 +228,12 @@ export function AppAnnotations() {
     for (const composer of composers) {
       const ids = attachedIds(composer);
       const draft = `${composer.key} ${composer.scope.projectId}`;
-      images.bring(composer, attached.filter(({ id }) => ids.includes(id)).flatMap(({ images }) => images)).then(
+      const files = attached.filter(({ id }) => ids.includes(id)).flatMap(({ images }) => images);
+      if (!files.length) {
+        told.current.delete(draft);
+        continue;
+      }
+      images.bring(composer, files).then(
         () => told.current.delete(draft),
         (error: unknown) => {
           if (!told.current.has(draft)) showErrorToast({ error, fallbackMessage: "Could not copy the images to this project" });
@@ -259,7 +265,7 @@ export function AppAnnotations() {
               : undefined
           }
           onSubmit={async (comment, images) => {
-            if (!(await change.save(editing.composer, { ...editing.annotation, comment, images }))) return;
+            if (!(await change.comment(editing.composer, editing.annotation, comment, images))) return;
             // The user can have closed it, and opened another one, in the meantime.
             if (latest.current.editing !== editing) return;
             closeCard();

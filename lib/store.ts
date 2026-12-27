@@ -14,6 +14,9 @@ import { hasComment, MAX_QUOTE, SIDE_CHAT, type Annotation, type Source } from "
 import type { Context, Mark, Passage } from "./types";
 
 const known = new Map<string, Annotation>();
+// Keep open drafts and previews, plus a small history for revisiting sent pills.
+const active = new Set<string[]>();
+const HISTORY = 64;
 /** Null until loaded. */
 let quickReplies: QuickReply[] | null = null;
 /** Whether bb's Side chat plugin is there to be asked. */
@@ -27,7 +30,17 @@ function changed() {
 }
 
 function put(annotations: Annotation[]) {
-  for (const annotation of annotations) known.set(annotation.id, annotation);
+  for (const annotation of annotations) {
+    known.delete(annotation.id);
+    known.set(annotation.id, annotation);
+  }
+  if (known.size > HISTORY) {
+    const keep = new Set([...active].flat());
+    for (const id of known.keys()) {
+      if (known.size <= keep.size + HISTORY) break;
+      if (!keep.has(id)) known.delete(id);
+    }
+  }
   changed();
 }
 
@@ -42,6 +55,13 @@ export function useAnnotations(ids: string[]): Annotation[] {
   const current = useSyncExternalStore(subscribe, () => version);
   const wanted = ids.join();
   const missing = ids.filter((id) => !known.has(id)).join();
+
+  useEffect(() => {
+    if (!wanted) return;
+    const current = wanted.split(",");
+    active.add(current);
+    return () => void active.delete(current);
+  }, [wanted]);
 
   useEffect(() => {
     if (!missing) return;
@@ -174,9 +194,18 @@ export function useChange() {
   return useMemo(
     () => ({
       /** Pressing the reply an annotation already has takes it back. */
-      reply(composer: PluginComposerApi, annotation: Annotation, pressed: QuickReply): Promise<boolean> {
+      async reply(composer: PluginComposerApi, annotation: Annotation, pressed: QuickReply): Promise<boolean> {
+        // bb's own selection menu can also invoke a reply on an existing comment.
+        if (hasComment(annotation)) {
+          showErrorToast({ error: null, fallbackMessage: "Delete the comment first to use a quick reply." });
+          return false;
+        }
         const reply = annotation.reply?.name === pressed.name ? null : pressed;
         return this.save(composer, { ...annotation, reply });
+      },
+      /** Replace a quick reply in place only when the comment is saved. */
+      comment(composer: PluginComposerApi, annotation: Annotation, comment: string, images: Annotation["images"]) {
+        return this.save(composer, { ...annotation, reply: null, comment, images });
       },
       /**
        * Stores the annotation and then shows it as a pill, so a message is never sent with a pill that has

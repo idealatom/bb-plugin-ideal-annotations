@@ -1,5 +1,5 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 import { repliesSchema } from "./lib/replies";
 import { annotationSchema, excerptSchema, idSchema } from "./lib/schema";
 

@@ -8,7 +8,7 @@ import type { Annotation, Source } from "../lib/schema";
 vi.hoisted(() => (globalThis.CSSStyleSheet.prototype.replaceSync = () => {}));
 vi.mock("@get-bb/plugin-sdk/app", () => ({ experimental_Icon: () => null }));
 const { PillTooltip } = await import("../components/PillTooltip");
-const { pillIcon, PILL_ICONS } = await import("../lib/pills");
+const { pillIcon, pillIcons } = await import("../lib/pills");
 
 const annotation = (source: Source): Annotation => ({
   id: "a", region: "r", source, occurrence: 0, context: null, images: [],
@@ -38,11 +38,12 @@ it("shows the saved page address even for a screenshot without a title or quote"
 
 it("keeps the reply artwork and the original chat icon names", () => {
   const reply = DEFAULT_REPLIES[0]!;
-  const icon = (value: Annotation) => PILL_ICONS.find(({ id }) => id === pillIcon(value));
+  const icons = [...pillIcons()];
+  const icon = (value: Annotation) => icons.find(({ id }) => id === pillIcon(value));
   const page = { url: "https://shop.test", title: "Cart" };
   expect(icon({ ...annotation({ kind: "message" }), reply })?.id).toBe("ideal-annotations/green-thumbs-up");
   expect(icon({ ...annotation({ kind: "file", path: "a" }), reply })).toMatchObject({ source: ICONS["file-text"], paths: ICONS[reply.icon] });
   expect(icon({ ...annotation({ kind: "page", ...page }), reply })).toMatchObject({ source: ICONS.globe, paths: ICONS[reply.icon] });
   expect(icon(annotation({ kind: "screenshot", ...page }))).toMatchObject({ source: ICONS.globe, paths: SCREENSHOT_ICON });
-  expect(new Set(PILL_ICONS.map(({ id }) => id)).size).toBe(PILL_ICONS.length);
+  expect(new Set(icons.map(({ id }) => id)).size).toBe(icons.length);
 });

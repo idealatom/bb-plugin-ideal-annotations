@@ -7,7 +7,7 @@ import { PageAnnotations } from "@/components/PageAnnotations";
 import { PathIcon } from "@/components/PathIcon";
 import { QuickReplySettings } from "@/components/QuickReplySettings";
 import { ReplyIcon } from "@/components/ReplyIcon";
-import { PILL_ICONS, replyIcon } from "@/lib/pills";
+import { pillIcons, replyIcon } from "@/lib/pills";
 import { MAX_REPLIES } from "@/lib/replies";
 import { useQuickReplies } from "@/lib/store";
 
@@ -23,7 +23,7 @@ export default definePluginApp((app) => {
     title: "Ideal Annotations",
     component: PageAnnotations,
   });
-  for (const { id, paths, source } of PILL_ICONS) {
+  for (const { id, paths, source } of pillIcons()) {
     app.experimental_icons.register({
       name: id,
       component: ({ className }) => (

@@ -67,6 +67,7 @@ On a phone there is nothing to hover: select text in a chat and use bb's menu.
 ## Change your mind
 
 - Press another reply to replace the first one.
+- Saving a comment replaces the quick reply on the same passage. Cancel keeps the reply. To use a quick reply again, delete the comment first.
 - To take a quick reply back, click the marked text or the cross on its pill.
 - A file icon marks a file or diff, and a globe marks a web page or screenshot. Hover a pill to see the source above the quote and reply, including the file path and available line numbers or the page title and address.
 - To see where it is from, click it, also in a message you already sent. bb goes to the message, file, diff or web page and marks the passage until your next click.
@@ -74,7 +75,7 @@ On a phone there is nothing to hover: select text in a chat and use bb's menu.
 
 ## What the agent gets
 
-The exact quote, where it is from (this conversation, file and lines, diff, or page address), your reply, your comment and its images. If you marked only part of a line, the text around it goes along, so a lone word still makes sense.
+The exact quote, where it is from (this conversation, file and lines, diff, or page address), and either your quick reply or your comment with its images. If you marked only part of a line, the text around it goes along, so a lone word still makes sense.
 
 ## Good to know
 

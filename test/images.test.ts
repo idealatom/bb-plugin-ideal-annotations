@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fakeComposer, useIn } from "./sdk";
 
 const sdk = vi.hoisted(() => ({
   hosts: { list: async () => [{ id: "mac", status: "connected" }, { id: "old", status: "disconnected" }] },
-  projects: { attachments: { copy: null as unknown as ReturnType<typeof vi.fn> } },
+  projects: { attachments: { copy: null as unknown as ReturnType<typeof vi.fn>, read: vi.fn() } },
   experimental_desktopBrowsers: {
     listInstances: async () => ({ instances: [{ instanceId: "a", generation: "1" }, { instanceId: "b", generation: "1" }] }),
     listTabs: null as unknown as ReturnType<typeof vi.fn>,
@@ -12,12 +12,28 @@ const sdk = vi.hoisted(() => ({
   },
 }));
 vi.mock("@get-bb/plugin-sdk/app", () => ({ useSdk: () => sdk }));
-const { useImages } = await import("../lib/images");
+const { releaseImages, useImages } = await import("../lib/images");
 
 const image = (path: string) => ({ projectId: "other", path, name: path });
 beforeEach(() => {
   sdk.projects.attachments.copy = vi.fn(async () => {});
   sdk.experimental_desktopBrowsers.captureTab = vi.fn(async () => Promise.reject(new Error("captured")));
+});
+afterEach(() => {
+  releaseImages();
+  vi.unstubAllGlobals();
+});
+
+it("revokes preview URLs when the overlay goes away, even if the read was pending", async () => {
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:preview", revokeObjectURL });
+  sdk.projects.attachments.read.mockResolvedValue({ bytes: [1], mimeType: "image/png" });
+  const images = useIn(useImages);
+  const pending = images.url(image("a"));
+  releaseImages();
+  await pending;
+  expect(revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+  expect(images.url(image("a"))).not.toBe(pending);
 });
 
 it("copies an image to another project once, and again when that failed", async () => {

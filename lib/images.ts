@@ -29,6 +29,13 @@ function remember(key: string, url: Promise<string>) {
 /** Copies of images in another project, by that project and their path. One that failed is made again. */
 const copies = new Map<string, Promise<unknown>>();
 
+/** Blob URLs outlive the plugin unless explicitly revoked when its window overlay unmounts. */
+export function releaseImages() {
+  for (const url of urls.values()) void url.then(URL.revokeObjectURL, () => {});
+  urls.clear();
+  copies.clear();
+}
+
 async function draw(bitmap: ImageBitmap, width: number, height: number, area?: Area) {
   const { x, y, width: from, height: tall } = area ?? { x: 0, y: 0, width: bitmap.width, height: bitmap.height };
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)));

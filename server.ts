@@ -3,7 +3,7 @@
 // the composer's draft still holds. Records are never deleted, so undoing a
 // removed pill, or hovering one in an old message, keeps working.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import * as z from "zod";
 import { rpcContract } from "./contract";
 import { DEFAULT_REPLIES, repliesSchema } from "./lib/replies";
 import { annotationSchema, MENTION_PROVIDER, SIDE_CHAT, type Annotation, type Excerpt, type Source } from "./lib/schema";

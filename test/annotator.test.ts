@@ -57,6 +57,8 @@ beforeEach(() => {
 afterEach(() => {
   annotator.dispose();
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -195,6 +197,45 @@ describe("marks", () => {
     expect(marked()).toEqual(["a"]);
     expect(words("green")).toEqual(["Postgres"]);
   });
+
+  it("ignores unrelated edits and follows changes and remounts of the marked text", async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = "<aside></aside><main><p>Retry</p></main>";
+    annotator = createAnnotator(host({ rootsOf: () => [...document.querySelectorAll("main")] }));
+    const marks = [mark("1", "Retry", "green")];
+    annotator.setMarks(marks);
+    const reads = vi.spyOn(document, "createTreeWalker");
+    annotator.setMarks([{ ...marks[0]!, comment: "Still needed?" }]);
+    document.querySelector("aside")!.textContent = "Unrelated";
+    await vi.advanceTimersByTimeAsync(150);
+    expect(reads).not.toHaveBeenCalled();
+    document.querySelector("p")!.firstChild!.nodeValue = "Done";
+    await vi.advanceTimersByTimeAsync(150);
+    expect(annotator.rangeOfMark("1")).toBeNull();
+    document.querySelector("main")!.outerHTML = "<main><p>Retry</p></main>";
+    await vi.advanceTimersByTimeAsync(150);
+    expect(annotator.rangeOfMark("1")?.toString()).toBe("Retry");
+  });
+
+  it("follows virtual file lines and releases a closed viewer's sheet", async () => {
+    vi.useFakeTimers();
+    const file = document.body.appendChild(document.createElement("div"));
+    const root = file.attachShadow({ mode: "open" });
+    root.innerHTML = "<p>Retry</p>";
+    annotator = createAnnotator(host({ rootsOf: () => file.isConnected ? [root] : [] }));
+    annotator.setMarks([mark("1", "Retry", "green")]);
+    expect(root.adoptedStyleSheets).toHaveLength(1);
+    root.innerHTML = "<p>Done</p>";
+    await vi.advanceTimersByTimeAsync(150);
+    expect(annotator.rangeOfMark("1")).toBeNull();
+    root.innerHTML = "<p>Retry</p>";
+    await vi.advanceTimersByTimeAsync(150);
+    expect(annotator.rangeOfMark("1")?.toString()).toBe("Retry");
+    file.remove();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(root.adoptedStyleSheets).toHaveLength(0);
+    expect(annotator.rangeOfMark("1")).toBeNull();
+  });
 });
 
 describe("the buttons", () => {
@@ -299,19 +340,40 @@ describe("the buttons", () => {
     expect(bar().hidden).toBe(false);
   });
 
-  it("read the text once while the pointer moves along a line, and not at all on a mark", async () => {
-    render("<p id=a>Use Postgres</p><p id=b>Use Kafka</p>");
+  it("read the region only on click, using the current text and exact occurrence", async () => {
+    document.body.innerHTML = "<p id=a>Use Kafka</p><p id=b>Use Postgres</p>";
+    const onComment = vi.fn();
+    annotator = createAnnotator(host({ onComment }));
     const reads = vi.spyOn(document, "createTreeWalker");
     for (let x = 10; x < 20; x++) move("#a", x, 10);
-    expect(reads).toHaveBeenCalledTimes(1);
-    document.querySelector("#a")!.firstChild!.nodeValue = "Use Postgres 17";
+    move("#b", 30, 10);
+    document.querySelector("#b")!.firstChild!.nodeValue = "Use Kafka";
     await Promise.resolve();
-    move("#a", 30, 10);
-    expect(reads).toHaveBeenCalledTimes(2);
+    expect(reads).not.toHaveBeenCalled();
+    bar().querySelector("button")!.click();
+    expect(reads).toHaveBeenCalledOnce();
+    expect(onComment.mock.calls[0]![0].passage).toEqual({ quote: "Use Kafka", occurrence: 1 });
     annotator.setMarks([mark("1", "Use Kafka", "red")]);
     reads.mockClear();
-    for (let x = 10; x < 20; x++) move("#b", x, 10);
+    for (let x = 50; x < 60; x++) move("#a", x, 10);
+    bar().querySelector("button")!.click();
+    expect(onComment.mock.calls[1]![0].id).toBe("1");
     expect(reads).not.toHaveBeenCalled();
+  });
+
+  it("show the pressed state beyond a row only for that exact row", () => {
+    document.body.innerHTML = "<table><tbody><tr id=a><td>Retry</td></tr><tr><td>Stop</td></tr></tbody></table>";
+    const onReply = vi.fn();
+    annotator = createAnnotator(host({ onReply }));
+    annotator.setReplies([{ name: "Agree", color: "green", icon: [] }]);
+    const button = bar().querySelector("button")!;
+    move("#a", 230, 10);
+    for (const quote of ["Retry Stop", "try", "Retry"]) {
+      annotator.setMarks([{ ...mark("1", quote, "green"), reply: "Agree" }]);
+      expect(button.getAttribute("aria-pressed")).toBe(String(quote === "Retry"));
+    }
+    button.click();
+    expect(onReply.mock.calls[0]![0]).toMatchObject({ id: "1", passage: { quote: "Retry" } });
   });
 
   it("do not say what has been hidden since the pointer came to the line", () => {
@@ -324,6 +386,26 @@ describe("the buttons", () => {
     document.querySelector("span")!.hidden = true;
     bar().querySelector("button")!.click();
     expect(onReply.mock.calls[0]![0].passage.quote).toBe("Use Postgres");
+  });
+
+  it("disable only quick replies while the passage has a comment", () => {
+    document.body.innerHTML = "<p id=a>Use Postgres</p>";
+    const onReply = vi.fn();
+    annotator = createAnnotator(host({ onReply }));
+    annotator.setReplies([{ name: "Agree", color: "green", icon: [] }]);
+    const reply = bar().querySelector<HTMLButtonElement>('[aria-label="Agree"]')!;
+    const comment = bar().querySelector<HTMLButtonElement>('[aria-label="Comment"]')!;
+    move("#a", 10, 10);
+    annotator.setMarks([{ ...mark("1", "Use Postgres", "amber"), comment: "Why?" }]);
+    expect(reply.disabled).toBe(true);
+    expect(comment.disabled).toBe(false);
+    expect(comment.getAttribute("aria-pressed")).toBe("true");
+    reply.click();
+    expect(onReply).not.toHaveBeenCalled();
+    annotator.setMarks([]);
+    expect(reply.disabled).toBe(false);
+    reply.click();
+    expect(onReply).toHaveBeenCalledOnce();
   });
 
   it("leave selected text to the host where it has a menu of its own", () => {
