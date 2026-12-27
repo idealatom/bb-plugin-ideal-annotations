@@ -31,7 +31,7 @@ Hover a line, list item, table row or code block, and the buttons appear on the 
 
 ### Comment in your own words, with images
 
-Press the comment button, or Add to chat over a selection. Type or dictate, and paste, drop or attach up to 10 images. Click the pill or the marked text later to edit the comment.
+Press the comment button, or Add to chat over a selection. Type or dictate, and paste, drop or attach up to 10 images. Add (Enter) puts the comment in the message box. Send (Ctrl+Enter or ⌘Enter) also sends the message right away, with everything else that is in the box. Click the pill or the marked text later to edit the comment.
 
 ![A comment form under the selected words, with a pasted picture of a button and the text Put it in the button itself, like this](screenshots/comment.png)
 

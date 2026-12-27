@@ -256,8 +256,9 @@ export function AppAnnotations() {
                 }
               : undefined
           }
-          onSubmit={async (comment, images) => {
+          onSubmit={async (comment, images, send) => {
             if (!(await change.comment(editing.composer, editing.annotation, comment, images))) return;
+            if (send) void change.send(editing.composer);
             // The user can have closed it, and opened another one, in the meantime.
             if (latest.current.editing !== editing) return;
             closeCard();

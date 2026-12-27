@@ -5,6 +5,7 @@ Agents answer in lists, and you rarely agree with every item. Instead of retypin
 - Hover a line, or select part of it, to get Agree, Disagree, Explain and Comment. In chats they join bb's own selection menu.
 - Marks the text you answered in the color of your reply.
 - Takes images in comments: paste, drop or attach them.
+- Sends a single comment right away, without going to the message box.
 - Comments on a screenshot of an area you drag out on a web page.
 - Asks a side chat about text you select in a file or on a web page.
 - Works in replies, side chats, Markdown and source files, the Diff tab, and pages in bb Desktop's Browser tab.

@@ -111,6 +111,19 @@ it("passes the state as data", () => {
   expect(JSON.parse(states[0]!)).toEqual(state);
 });
 
+it("offers to send only a new comment", () => {
+  const layer = document.body.appendChild(document.createElement("div")).attachShadow({ mode: "open" });
+  const card = createPageCard({ ...options, theme, layer, upload: async () => null, preview: async () => null });
+  const send = layer.querySelector<HTMLElement>(".send")!;
+  const open = (text: string, saved: boolean) =>
+    card.open({ anchor: () => null, text, images: [], screenshot: null, saved, onSave: async () => true, onDelete() {}, onClose() {} });
+  open("", false);
+  expect([send.hidden, send.getAttribute("aria-disabled")]).toEqual([false, "true"]);
+  open("Why?", true);
+  expect(send.hidden).toBe(true);
+  card.dispose();
+});
+
 it("keeps the images a comment has, and the screenshot it is about", async () => {
   const layer = document.body.appendChild(document.createElement("div")).attachShadow({ mode: "open" });
   const image = (name: string) => ({ projectId: "p", path: name, name });

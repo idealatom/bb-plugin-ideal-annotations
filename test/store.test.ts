@@ -106,6 +106,26 @@ it("does not bring back a pill that was removed while its change was being saved
   expect(attachedIds(composer)).toEqual([]);
 });
 
+it("sends the message box once bb has drawn the new pill, and keeps the pill when bb refuses", async () => {
+  const [change, composer] = [useIn(useChange), fakeComposer()];
+  // bb looks at what it drew last: before the next frame the box is still empty for it.
+  let drawn: string[] = [];
+  const submit = vi.fn(async () => {
+    if (!drawn.length) throw new Error("Type a message first.");
+  });
+  Object.assign(composer, { submit });
+  await change.comment(composer, { ...annotation("1"), comment: "" }, "Why?", []);
+  requestAnimationFrame(() => (drawn = attachedIds(composer)));
+  await change.send(composer);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(showErrorToast).not.toHaveBeenCalled();
+
+  submit.mockRejectedValueOnce(new Error("This composer isn't on screen."));
+  await change.send(composer);
+  expect(showErrorToast).toHaveBeenCalledOnce();
+  expect(attachedIds(composer)).toEqual(["1"]);
+});
+
 it("takes a second press on a passage for the first one, but not the same words on another page", async () => {
   const [change, composer] = [useIn(useChange), fakeComposer()];
   const pressed = [annotation("1"), annotation("2"), annotation("3", "https://b.dev/")].map((each) => change.save(composer, each));

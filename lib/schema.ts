@@ -101,7 +101,7 @@ const pageActionSchema = z.object({
   /** The name of the quick reply that was pressed, or the comment that was saved. */
   action: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("reply"), name: z.string() }),
-    z.object({ kind: z.literal("comment"), text: text(10_000), images: imagesSchema }),
+    z.object({ kind: z.literal("comment"), text: text(10_000), images: imagesSchema, send: z.boolean() }),
     z.object({ kind: z.literal("remove") }),
     z.object({ kind: z.literal("side-chat") }),
   ]),

@@ -3,9 +3,9 @@
 // `bb.postMessage`, and only real clicks and keys count.
 import type { ExperimentalPluginBrowserPage } from "@get-bb/plugin-sdk/app";
 import { createAnnotator, type AnnotatorHost, type CommentAnchor } from "./annotator";
-import { createPageCard, pickArea, type PageCardHost } from "./page-card";
+import { createPageCard, pickArea, type PageCardHost, type PageComment } from "./page-card";
 import type { PageMessage, PageRequest } from "./schema";
-import type { Area, Image, Mark, ReplyButton, ShownImage, Target, Theme } from "./types";
+import type { Area, Mark, ReplyButton, ShownImage, Target, Theme } from "./types";
 
 type PageOptions = Pick<AnnotatorHost, "colors" | "comment" | "sideChat" | "maxQuote"> & Pick<PageCardHost, "imageIcon" | "maxImages">;
 type PageState = { theme: Theme; replies: ReplyButton[]; marks: Mark[]; sideChat: boolean };
@@ -63,8 +63,8 @@ function runInPage(
       bb.postMessage(message(requests));
     });
   const ask = (ask: PageRequest["ask"], file?: File) => send((request) => ({ request, ask }), file) as Promise<ShownImage | null>;
-  const save = (target: Target | null, text: string, images: Image[], area?: Area) =>
-    send((request) => ({ ...actionOn(target, { kind: "comment", text, images }, area), request })) as Promise<boolean>;
+  const save = (target: Target | null, comment: PageComment, area?: Area) =>
+    send((request) => ({ ...actionOn(target, { kind: "comment", ...comment }, area), request })) as Promise<boolean>;
 
   let marks: Mark[] = [];
   let sideChat = false;
@@ -105,7 +105,7 @@ function runInPage(
       images: mark?.images ?? [],
       screenshot: null,
       saved: !!mark,
-      onSave: (text, images) => save(target, text, images),
+      onSave: (comment) => save(target, comment),
       onDelete: () => post(target, { kind: "remove" }),
       onClose: () => annotator.hold(null),
     });
@@ -155,7 +155,7 @@ function runInPage(
       images: [],
       screenshot: shown,
       saved: false,
-      onSave: (text, images) => save(null, text, images, area),
+      onSave: (comment) => save(null, comment, area),
       onDelete: () => {},
       onClose: () => frame.remove(),
     });

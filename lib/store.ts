@@ -236,6 +236,16 @@ export function useChange() {
         }
       },
       remove: (composer: PluginComposerApi, annotation: Annotation) => detach(composer, annotation.id),
+      /** Sends all that is in the message box, like Enter there. If bb refuses, it all stays in the box. */
+      async send(composer: PluginComposerApi) {
+        try {
+          // bb decides whether a message box has something to send when it draws it, and the pill is new.
+          await new Promise(requestAnimationFrame);
+          await composer.submit();
+        } catch (error) {
+          showErrorToast({ error, fallbackMessage: "Could not send the message" });
+        }
+      },
     }),
     [rpc],
   );

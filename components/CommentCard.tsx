@@ -123,8 +123,8 @@ export function CommentCard({
   screenshot: boolean;
   anchor: CommentAnchor;
   onUpload: (file: File) => Promise<Image>;
-  /** Settles when the comment is saved, which closes the card, or has failed to. */
-  onSubmit: (body: string, images: Image[]) => Promise<void>;
+  /** `send`: send the message right away too. Settles when the comment is saved, which closes the card, or has failed to. */
+  onSubmit: (body: string, images: Image[], send: boolean) => Promise<void>;
   onDelete?: () => void;
   onCancel: () => void;
 }) {
@@ -197,10 +197,10 @@ export function CommentCard({
 
   const empty = body.trim() === "" && images.length === 0;
   const canSubmit = !saving && !recording && uploading === 0 && !empty && (mode === "create" || dirty);
-  const submit = () => {
+  const submit = (send: boolean) => {
     if (!canSubmit) return;
     setSaving(true);
-    void onSubmit(body.trim(), images).finally(() => setSaving(false));
+    void onSubmit(body.trim(), images, send).finally(() => setSaving(false));
   };
 
   const sheetStyle: CSSProperties = {
@@ -279,7 +279,7 @@ export function CommentCard({
             return;
           }
           event.preventDefault();
-          submit();
+          submit(mode === "create" && (event.ctrlKey || event.metaKey));
         }}
       />
       <div
@@ -337,12 +337,24 @@ export function CommentCard({
           >
             Cancel
           </Button>
+          {mode === "create" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canSubmit}
+              className={touch ? "h-10 px-4" : "h-7 px-2.5"}
+              onClick={() => submit(true)}
+            >
+              Send
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
             disabled={!canSubmit}
             className={touch ? "h-10 px-4" : "h-7 px-2.5"}
-            onClick={submit}
+            onClick={() => submit(false)}
           >
             {mode === "create" ? "Add" : "Save"}
           </Button>

@@ -124,8 +124,12 @@ export function PageAnnotations({ experimental_page: page, url, threadId, tabId 
         const { id, passage, context, page: source, action } = message;
         const kind = passage ? "page" : "screenshot";
         const annotation = annotationFor(id, passage, context, PAGE_REGION, { kind, ...source });
-        if (action.kind === "comment") void change.comment(composer, annotation, action.text, action.images).then(answer);
-        else if (action.kind === "remove") change.remove(composer, annotation);
+        if (action.kind === "comment") {
+          void change.comment(composer, annotation, action.text, action.images).then((saved) => {
+            answer(saved);
+            if (saved && action.send) void change.send(composer);
+          });
+        } else if (action.kind === "remove") change.remove(composer, annotation);
         else if (action.kind === "side-chat") {
           if (thread) void askSideChat(panel, thread, annotation);
         } else {

@@ -15,6 +15,9 @@ export type PageCardHost = {
   preview(image: Image): Promise<ShownImage | null>;
 };
 
+/** `send`: send the message right away too. */
+export type PageComment = { text: string; images: Image[]; send: boolean };
+
 export type PageCardOptions = {
   /** Where the form goes: under this, or over it. */
   anchor: (width: number) => { left: number; top: number; bottom: number } | null;
@@ -24,7 +27,7 @@ export type PageCardOptions = {
   screenshot: ShownImage | null;
   saved: boolean;
   /** Resolves to whether it was saved; the form stays open until then. */
-  onSave(text: string, images: Image[]): Promise<boolean>;
+  onSave(comment: PageComment): Promise<boolean>;
   onDelete(): void;
   onClose(): void;
 };
@@ -60,8 +63,9 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     .card svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
     .card button.delete { color: ${theme.muted} }
     .card button.cancel { margin-left: auto }
+    .card button.send { box-shadow: inset 0 0 0 1px ${theme.border} }
     .card button.submit { background: ${theme.text}; color: ${theme.surface} }
-    .card button.submit[aria-disabled="true"] { opacity: 0.5; cursor: default }
+    .card button[aria-disabled="true"] { opacity: 0.5; cursor: default }
     .card button[hidden] { display: none }
   `);
   layer.adoptedStyleSheets = [...layer.adoptedStyleSheets, styles];
@@ -114,23 +118,24 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     close();
   });
   addButton(row, "cancel", "Cancel", close);
-  const submit = addButton(row, "submit", "Add", () => void save());
+  const send = addButton(row, "send", "Send", () => void save(true));
+  const submit = addButton(row, "submit", "Add", () => void save(false));
   card.append(list, field, row, picker);
   layer.append(card);
 
   const canSave = () => !saving && images.every(({ image }) => image) && (field.value.trim() !== "" || images.length > 0);
   function update() {
-    submit.setAttribute("aria-disabled", String(!canSave()));
+    for (const button of [send, submit]) button.setAttribute("aria-disabled", String(!canSave()));
     // What is typed while the comment is being saved would be lost.
     field.readOnly = saving;
     place();
   }
-  async function save() {
+  async function save(send: boolean) {
     const current = options;
     if (!current || !canSave()) return;
     saving = true;
     update();
-    const saved = await current.onSave(field.value.trim(), images.map(({ image }) => image!));
+    const saved = await current.onSave({ text: field.value.trim(), images: images.map(({ image }) => image!), send });
     if (options !== current) return;
     saving = false;
     if (saved) close();
@@ -188,7 +193,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
     if (event.key === "Escape") close();
     else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      void save();
+      void save(!options?.saved && (event.ctrlKey || event.metaKey));
     }
   });
   field.addEventListener("paste", (event) => {
@@ -236,6 +241,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
       options = next;
       field.value = next.text;
       remove.hidden = !next.saved;
+      send.hidden = next.saved;
       submit.textContent = next.saved ? "Save" : "Add";
       card.hidden = false;
       const { screenshot } = next;
