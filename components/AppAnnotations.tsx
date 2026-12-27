@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { experimental_showErrorToast as showErrorToast, useComposers, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { createAnnotator, type Annotator } from "@/lib/annotator";
-import { regionFor, regionOf, rootsOf, sourceOf, storedRegion, surfaceOf } from "@/lib/app-host";
+import { hoverNode, regionFor, regionOf, rootsOf, sourceOf, storedRegion, surfaceOf } from "@/lib/app-host";
 import { attachedIds } from "@/lib/draft";
 import { COMMENT_ICON, SIDE_CHAT_ICON } from "@/lib/icons";
 import { useImages } from "@/lib/images";
@@ -123,6 +123,7 @@ export function AppAnnotations() {
       trustedOnly: false,
       maxQuote: MAX_QUOTE,
       onTooLong: showTooLong,
+      hoverNode,
       regionOf,
       rootsOf,
       onSelectionBar: (shown) => showSelectionMenu(!shown),

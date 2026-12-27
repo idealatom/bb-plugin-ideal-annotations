@@ -28,6 +28,8 @@ export type AnnotatorHost = {
   onTooLong(): void;
   /** The annotatable region a node belongs to, if any. */
   regionOf(node: Node): Region | null;
+  /** The text a hover belongs to when its hit area extends past the text itself. */
+  hoverNode?(node: Node, event: PointerEvent): Node;
   /** The places on screen that show a region right now. */
   rootsOf(region: string): (Element | ShadowRoot)[];
   /** The buttons for selected text appeared or went away. */
@@ -748,7 +750,8 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   function hoveredTarget(event: PointerEvent): (Target & { part: boolean }) | null {
-    const node = nodeAt(event);
+    const pointed = nodeAt(event);
+    const node = host.hoverNode ? host.hoverNode(pointed, event) : pointed;
     const region = host.regionOf(node);
     if (!region) return null;
     const hit = markAt(event.clientX, event.clientY);

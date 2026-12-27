@@ -204,6 +204,33 @@ describe("the buttons", () => {
       Object.assign(new MouseEvent("pointermove", { bubbles: true, composed: true, clientX, clientY })),
     );
 
+  it("targets the row on first hover to the right of a chat table, even outside the message column", async ({ onTestFinished }) => {
+    const { hoverNode } = await import("../lib/app-host");
+    document.body.innerHTML = `
+      <div data-page-scroll-viewport><div data-timeline-row-id="t:assistant:1"><div data-markdown-preview>
+        <div id="gap"><table><thead><tr><th>Task</th><th>Owner</th></tr></thead>
+        <tbody><tr><td>Plan</td><td>A</td></tr><tr><td>Ship</td><td>B</td></tr></tbody></table></div>
+      </div></div></div>`;
+    const onComment = vi.fn();
+    annotator = createAnnotator(host({ hoverNode, onComment }));
+    const table = document.querySelector("table")!;
+    table.getBoundingClientRect = () => new DOMRect(0, 0, 100, 120);
+    table.parentElement!.getBoundingClientRect = () => new DOMRect(0, 0, 300, 120);
+    document.elementFromPoint = (x, y) => x < 100 ? table.rows[Math.floor(y / 40)]!.cells[1]! : null;
+    onTestFinished(() => { Reflect.deleteProperty(document, "elementFromPoint"); });
+
+    move("#gap", 180, 20);
+    expect(bar().hidden).toBe(true);
+    move("[data-page-scroll-viewport]", 360, 100);
+    expect(bar().hidden).toBe(false);
+    bar().getBoundingClientRect = () => new DOMRect(308, 85, 120, 30);
+    bar().querySelector("button")!.click();
+    expect(onComment.mock.calls[0]![0].passage.quote).toBe("Ship\tB");
+    move("#gap", 180, 60);
+    bar().querySelector("button")!.click();
+    expect(onComment.mock.calls[1]![0].passage.quote).toBe("Plan\tA");
+  });
+
   it("stay on marked words while the pointer crosses the rest of the line to reach them", () => {
     vi.useFakeTimers();
     render("<p id=a>Use <b id=w>Postgres</b> for the queue</p>");

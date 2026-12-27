@@ -25,7 +25,7 @@ Or find it in bb's plugin marketplace. It needs bb 0.52 or newer.
 
 ### Reply to a whole line, or to one word
 
-Hover a line, list item, table row or code block, and the buttons appear on the right, always in the same column. To pick less than a line, select it. In chats the quick replies are part of bb's own menu, next to the pointer.
+Hover a line, list item, table row or code block, and the buttons appear on the right, always in the same column. In a chat you can also hover the empty space to the right of a table row. To pick less than a line, select it. In chats the quick replies are part of bb's own menu, next to the pointer.
 
 ![Four words of a list item are selected. bb's menu under them starts with the icons of three quick replies](screenshots/select.png)
 
@@ -68,7 +68,7 @@ On a phone there is nothing to hover: select text in a chat and use bb's menu.
 
 - Press another reply to replace the first one.
 - To take a quick reply back, click the marked text or the cross on its pill.
-- To see what a pill says, hover it.
+- A file icon marks a file or diff, and a globe marks a web page or screenshot. Hover a pill to see the source above the quote and reply, including the file path and available line numbers or the page title and address.
 - To see where it is from, click it, also in a message you already sent. bb goes to the message, file, diff or web page and marks the passage until your next click.
 - Undo in the message box brings a removed pill back.
 

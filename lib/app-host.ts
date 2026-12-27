@@ -113,6 +113,21 @@ function regionKey({ source, container }: Place): string {
   }
 }
 
+/** A chat table can be narrower than its wrapper. Follow the row through the empty space on its right. */
+export function hoverNode(node: Node, { clientX, clientY }: PointerEvent): Node {
+  if (!(node instanceof HTMLDivElement) || !node.closest(`${MARKDOWN}, [data-page-scroll-viewport]`)) return node;
+  for (const table of node.querySelectorAll(`${ROW} ${MARKDOWN} table`)) {
+    const box = table.getBoundingClientRect();
+    if (clientY < box.top || clientY >= box.bottom) continue;
+    // Probe just inside the visible edge, even in a horizontally scrolled table.
+    const right = Math.min(box.right, table.parentElement!.getBoundingClientRect().right);
+    if (clientX < right) continue;
+    const row = document.elementFromPoint(right - 2, clientY)?.closest("tr");
+    if (row && table.contains(row)) return row;
+  }
+  return node;
+}
+
 export function regionOf(node: Node): Region | null {
   const surface = surfaceOf(node);
   const place = surface && placeOf(node);

@@ -1,7 +1,7 @@
 // How a pill looks in the message box and in a sent message. bb draws the pill;
-// the plugin picks its icon by name, and bb writes that name on the element. So
-// the name says the color too, and the tint goes by it. Nothing can be added
-// inside a pill, so its cross is drawn with CSS and clicks on it are told by place.
+// the plugin picks its artwork by name, and bb writes that name on the element.
+// It carries the color and source too. The cross is drawn with CSS and clicks
+// on it are told by place.
 import { COMMENT_ICON, ICONS, SCREENSHOT_ICON, type IconName } from "./icons";
 import { COLOR_NAMES, COLORS, COMMENT_COLOR, ICON_NAMES } from "./replies";
 import type { Annotation } from "./schema";
@@ -12,18 +12,33 @@ declare const __BB_PLUGIN_ID__: string;
 const PREFIX = `${__BB_PLUGIN_ID__}/`;
 const iconId = (color: Color, icon: IconName | "comment" | "screenshot") => `${PREFIX}${color}-${icon}`;
 
-export const pillIcon = ({ reply, source }: Annotation) =>
-  reply ? iconId(reply.color, reply.icon) : iconId(COMMENT_COLOR, source.kind === "screenshot" ? "screenshot" : "comment");
+export function pillIcon({ reply, source }: Annotation) {
+  const id = reply ? iconId(reply.color, reply.icon) : iconId(COMMENT_COLOR, source.kind === "screenshot" ? "screenshot" : "comment");
+  switch (source.kind) {
+    case "file":
+    case "diff":
+      return `${id}-file`;
+    case "page":
+    case "screenshot":
+      return `${id}-browser`;
+    default:
+      return id;
+  }
+}
 
 /** The icon of a quick reply in bb's selection menu, by its place in the list. */
 export const replyIcon = (index: number) => `${PREFIX}reply-${index}`;
 
-/** Every icon a pill can have. */
-export const PILL_ICONS: { id: string; paths: string[] }[] = [
+/** Keep the original names for chat and for pills in messages sent before source icons. */
+export const PILL_ICONS: { id: string; paths: string[]; source?: string[] }[] = [
   { id: iconId(COMMENT_COLOR, "comment"), paths: COMMENT_ICON },
   { id: iconId(COMMENT_COLOR, "screenshot"), paths: SCREENSHOT_ICON },
   ...COLOR_NAMES.flatMap((color) => ICON_NAMES.map((icon) => ({ id: iconId(color, icon), paths: ICONS[icon] }))),
-];
+].flatMap(({ id, paths }) => [
+  { id, paths },
+  { id: `${id}-file`, paths, source: ICONS["file-text"] },
+  { id: `${id}-browser`, paths, source: ICONS.globe },
+]);
 
 /** The cross and the space around it, at the right end of a pill. */
 const CROSS_WIDTH = 20;
@@ -38,9 +53,12 @@ sheet.replaceSync(`
     const pill = `[data-prompt-mention-resource*='"icon":"${PREFIX}${color}-']`;
     return `
       ${pill} { background-color: rgb(${COLORS[color]} / 0.08) !important; border-color: rgb(${COLORS[color]} / 0.16) !important }
-      ${pill} svg { color: color-mix(in oklab, rgb(${COLORS[color]}) 60%, var(--muted-foreground)) }`;
+      ${pill} svg:last-of-type { color: color-mix(in oklab, rgb(${COLORS[color]}) 60%, var(--muted-foreground)) }`;
   }).join("")}
   ${PILL} { cursor: pointer }
+  /* bb gives the icon a square box. Size a pair by its height instead. */
+  ${PILL} [data-icon-root]:has(> svg + svg) { width: auto; gap: 3px }
+  ${PILL} [data-icon-root] svg { width: auto; aspect-ratio: 1 }
   ${REMOVABLE}::after {
     content: ""; flex: none; align-self: center; width: 11px; height: 11px; margin-left: 2px;
     background: currentColor; mask: ${CROSS} center / contain no-repeat; opacity: 0.45;

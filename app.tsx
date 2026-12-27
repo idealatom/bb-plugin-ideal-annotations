@@ -23,8 +23,16 @@ export default definePluginApp((app) => {
     title: "Ideal Annotations",
     component: PageAnnotations,
   });
-  for (const { id, paths } of PILL_ICONS) {
-    app.experimental_icons.register({ name: id, component: (props) => <PathIcon paths={paths} {...props} /> });
+  for (const { id, paths, source } of PILL_ICONS) {
+    app.experimental_icons.register({
+      name: id,
+      component: ({ className }) => (
+        <>
+          {source && <PathIcon paths={source} className={`${className ?? ""} opacity-70`} />}
+          <PathIcon paths={paths} className={className} />
+        </>
+      ),
+    });
   }
   app.slots.settingsSection({
     id: "quick-replies",
