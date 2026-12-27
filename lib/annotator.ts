@@ -13,6 +13,9 @@
 // with its own shadow root.
 import type { Color, Context, Mark, Passage, Region, ReplyButton, Target, Theme } from "./types";
 
+type Point = { x: number; y: number };
+export type CommentAnchor = (width: number) => DOMRect;
+
 export type AnnotatorHost = {
   theme: Theme;
   zIndex: number;
@@ -35,7 +38,7 @@ export type AnnotatorHost = {
   /** The buttons for selected text appeared or went away. */
   onSelectionBar?(shown: boolean): void;
   onReply(target: Target, name: string): void;
-  onComment(target: Target): void;
+  onComment(target: Target, anchor: CommentAnchor): void;
   onRemove(target: Target): void;
   onSideChat(target: Target): void;
 };
@@ -461,11 +464,14 @@ export function createAnnotator(host: AnnotatorHost) {
     paintHovered();
   }
 
+  /** Where an attached annotation is on screen. */
+  const rangeOfMark = (id: string): Range | null => painted.get(id)?.[0] ?? null;
+
   /** Marks an annotation, stronger than the others, until the next press; returns where it is, when it is on screen. */
   function reveal(mark: Mark | null): Range | null {
     shown = mark;
     paint();
-    return (mark && painted.get(mark.id)?.[0]) ?? null;
+    return mark && rangeOfMark(mark.id);
   }
 
   function paintHeld() {
@@ -560,7 +566,7 @@ export function createAnnotator(host: AnnotatorHost) {
    * Where the pointer met the target, from the start of its text: the buttons go there when the target is
    * selected or is part of a line. Null for a whole line, which has them on the right.
    */
-  let near: { x: number; y: number } | null = null;
+  let near: Point | null = null;
   /** Where the pointer last was on the target. */
   let from = { x: 0, y: 0 };
 
@@ -572,7 +578,28 @@ export function createAnnotator(host: AnnotatorHost) {
 
   const accepts = (event: Event) => event.isTrusted || !host.trustedOnly;
 
-  function addButton(icon: string[], label: string, run: (target: Target) => void) {
+  /** Keyboard activation has no pointer. Measure the button before the menu closes. */
+  function buttonPoint(event: MouseEvent, button: Element): Point {
+    if (event.detail || event.clientX || event.clientY) return { x: event.clientX, y: event.clientY };
+    const box = button.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  }
+
+  /** Keep the microphone and Add button near the click as the passage scrolls. */
+  function comment(target: Target, { x, y }: Point) {
+    const start = rectsOf(target.range)[0];
+    host.onComment(target, (width) => {
+      const range = target.id && target.range.collapsed ? rangeOfMark(target.id) : target.range;
+      const now = range && rectsOf(range)[0];
+      const dx = start && now ? now.left - start.left : 0;
+      const dy = start && now ? now.top - start.top : 0;
+      // The controls are about 24px from the right edge. Leave room around the pointer.
+      return new DOMRect(x + dx - width + 24, y + dy - 6, width, 12);
+    });
+  }
+
+  type ButtonAction = (target: Target, at: Point) => void;
+  function addButton(icon: string[], label: string, run: ButtonAction) {
     const button = document.createElement("button");
     button.type = "button";
     button.title = label;
@@ -589,14 +616,16 @@ export function createAnnotator(host: AnnotatorHost) {
     button.addEventListener("pointerdown", (event) => event.preventDefault());
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", (event) => {
-      if (accepts(event)) act(run);
+      if (!accepts(event)) return;
+      const at = buttonPoint(event, button);
+      act((target) => run(target, at));
     });
     bar.append(button);
     return button;
   }
 
   /** A button that stays pressed while the target has what it adds. */
-  function addToggle(icon: string[], label: string, color: Color, pressed: (mark: Mark) => boolean, run: (target: Target) => void) {
+  function addToggle(icon: string[], label: string, color: Color, pressed: (mark: Mark) => boolean, run: ButtonAction) {
     const button = addButton(icon, label, run);
     button.style.setProperty("--color", RGB[color]);
     updates.push((mark) => button.setAttribute("aria-pressed", String(!!mark && pressed(mark))));
@@ -635,7 +664,7 @@ export function createAnnotator(host: AnnotatorHost) {
         button.title = disabled ? "Delete the comment first to use a quick reply." : name;
       });
     }
-    addToggle(host.comment.icon, "Comment", host.comment.color, hasComment, host.onComment);
+    addToggle(host.comment.icon, "Comment", host.comment.color, hasComment, comment);
     const sideChat = addButton(host.sideChat.icon, "Ask in side chat", host.onSideChat);
     updates.push(() => (sideChat.hidden = !selected || !target?.region.sideChat));
     refresh();
@@ -649,7 +678,7 @@ export function createAnnotator(host: AnnotatorHost) {
     place();
   }
 
-  function show(next: ButtonTarget, options: { selected: boolean; at: { x: number; y: number } | null }) {
+  function show(next: ButtonTarget, options: { selected: boolean; at: Point | null }) {
     stay();
     if (!target && !roots.size) observer.observe(document.body, changes);
     target = next;
@@ -695,7 +724,7 @@ export function createAnnotator(host: AnnotatorHost) {
   }
 
   /** Where to put a box of this size next to a point of a range, which is given from the start of its text. */
-  function beside(range: Range, point: { x: number; y: number }, { width, height }: { width: number; height: number }) {
+  function beside(range: Range, point: Point, { width, height }: { width: number; height: number }) {
     const rects = rectsOf(range);
     const [first, last] = [rects[0], rects.at(-1)];
     if (!first || !last) return null;
@@ -775,8 +804,15 @@ export function createAnnotator(host: AnnotatorHost) {
     return { ...target, id: markOf(target)?.id ?? null };
   }
 
+  /** Runs something for the selected text; false when none is selected. */
+  function withSelection(run: (target: Target) => void): boolean {
+    const target = selectedTarget();
+    if (target) use(target, run);
+    return target !== null;
+  }
+
   /** `at`: where the pointer was let go; the end of the text for a selection made with the keyboard. */
-  function followSelection(at?: { x: number; y: number }) {
+  function followSelection(at?: Point) {
     const next = selectedTarget();
     if (next && selected && onTarget(next)) return;
     if (next && !next.region.hostMenu) {
@@ -874,8 +910,9 @@ export function createAnnotator(host: AnnotatorHost) {
     const mark = hit && marks.find(({ id }) => id === hit.id);
     if (!mark) return;
     // A quick reply has nothing to edit, so a click takes it back.
-    const run = hasComment(mark) ? host.onComment : host.onRemove;
-    run({ region, passage: mark, context: null, range: hit.range, id: hit.id });
+    const target = { region, passage: mark, context: null, range: hit.range, id: hit.id };
+    if (hasComment(mark)) comment(target, { x: event.clientX, y: event.clientY });
+    else host.onRemove(target);
   }
 
   let placing = 0;
@@ -927,11 +964,13 @@ export function createAnnotator(host: AnnotatorHost) {
     layer: shadow,
     passageOf,
     lineAt,
-    /** Runs something for the selected text; false when none is selected. */
-    withSelection(run: (target: Target) => void): boolean {
-      const target = selectedTarget();
-      if (target) use(target, run);
-      return target !== null;
+    withSelection,
+    commentSelection(event: MouseEvent, button: Element) {
+      const at = buttonPoint(event, button);
+      return withSelection((target) => {
+        selection()?.removeAllRanges();
+        comment(target, at);
+      });
     },
     beside,
     /** The passage as a range in the given text, or null when it is not there. */
@@ -964,8 +1003,7 @@ export function createAnnotator(host: AnnotatorHost) {
       paintHeld();
     },
     reveal,
-    /** Where an attached annotation is on screen. */
-    rangeOfMark: (id: string): Range | null => painted.get(id)?.[0] ?? null,
+    rangeOfMark,
     dispose() {
       stop.abort();
       observer.disconnect();

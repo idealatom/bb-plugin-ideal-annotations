@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { experimental_showErrorToast as showErrorToast, useComposers, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { createAnnotator, type Annotator } from "@/lib/annotator";
+import { createAnnotator, type Annotator, type CommentAnchor } from "@/lib/annotator";
 import { hoverNode, regionFor, regionOf, rootsOf, sourceOf, storedRegion, surfaceOf } from "@/lib/app-host";
 import { attachedIds } from "@/lib/draft";
 import { COMMENT_ICON, SIDE_CHAT_ICON } from "@/lib/icons";
@@ -30,7 +30,7 @@ type Editing = {
   /** It has a pill already, rather than being new. */
   attached: boolean;
   composer: PluginComposerApi;
-  anchor: () => DOMRect | null;
+  anchor: CommentAnchor;
 };
 
 let onSelectionReply: ((name: string) => void) | null = null;
@@ -80,11 +80,7 @@ export function AppAnnotations() {
     const { composer } = surfaceOf(range.startContainer)!;
     return { composer, annotation: annotationFor(id, passage, context, storedRegion(region.key), sourceOf(range)) };
   }
-  function openCard(target: Target) {
-    const anchor = () => {
-      const range = annotator.current?.rangeOfMark(target.id ?? "") ?? target.range;
-      return [...range.getClientRects()].at(-1) ?? null;
-    };
+  function openCard(target: Target, anchor: CommentAnchor) {
     annotator.current?.hold(target.range);
     const { composer, annotation } = forTarget(target);
     setEditing({ composer, annotation, attached: attachedIds(composer).includes(annotation.id), anchor });
@@ -128,7 +124,7 @@ export function AppAnnotations() {
       rootsOf,
       onSelectionBar: (shown) => showSelectionMenu(!shown),
       onReply: reply,
-      onComment: (target) => latest.current.openCard(target),
+      onComment: (target, anchor) => latest.current.openCard(target, anchor),
       onRemove: (target) => {
         const { forTarget, change, focus } = latest.current;
         const { composer, annotation } = forTarget(target);
@@ -156,11 +152,7 @@ export function AppAnnotations() {
     const onNativeButton = (event: MouseEvent) => {
       const button = event.target instanceof Element ? event.target.closest("button") : null;
       if (button?.textContent?.trim() !== NATIVE_LABEL || !inSelectionMenu(button)) return;
-      const open = (target: Target) => {
-        document.getSelection()?.removeAllRanges();
-        latest.current.openCard(target);
-      };
-      if (!created.withSelection(open)) return;
+      if (!created.commentSelection(event, button)) return;
       event.preventDefault();
       event.stopPropagation();
     };

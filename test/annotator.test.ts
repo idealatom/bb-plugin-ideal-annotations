@@ -245,6 +245,35 @@ describe("the buttons", () => {
       Object.assign(new MouseEvent("pointermove", { bubbles: true, composed: true, clientX, clientY })),
     );
 
+  it("keeps the comment controls near the toolbar click as the passage scrolls", () => {
+    document.body.innerHTML = "<p id=a>Use Postgres</p>";
+    const onComment = vi.fn<AnnotatorHost["onComment"]>();
+    annotator = createAnnotator(host({ onComment }));
+    move("#a", 30, 10);
+    const button = bar().querySelector('button[aria-label="Comment"]')!;
+    button.dispatchEvent(new MouseEvent("click", { clientX: 920, clientY: 18, detail: 1 }));
+    const [, anchor] = onComment.mock.calls[0]!;
+    expect(anchor(448)).toMatchObject({ right: 944, top: 12, bottom: 24 });
+    Range.prototype.getClientRects = () => [new DOMRect(0, 60, 100, 20)] as unknown as DOMRectList;
+    expect(anchor(360)).toMatchObject({ right: 944, top: 72, bottom: 84 });
+  });
+
+  it("anchors Add to chat at the click or the button center for keyboard activation", () => {
+    document.body.innerHTML = "<p id=a>Use Postgres</p><button>Add to chat</button>";
+    const onComment = vi.fn<AnnotatorHost["onComment"]>();
+    annotator = createAnnotator(host({ onComment }));
+    const button = document.querySelector("button")!;
+    button.getBoundingClientRect = () => new DOMRect(600, 300, 110, 30);
+    for (const event of [new MouseEvent("click", { clientX: 616, clientY: 310, detail: 1 }), new MouseEvent("click")]) {
+      getSelection()!.selectAllChildren(document.querySelector("#a")!);
+      expect(annotator.commentSelection(event, button)).toBe(true);
+      expect(getSelection()!.isCollapsed).toBe(true);
+    }
+    button.remove();
+    expect(onComment.mock.calls[0]![1](448)).toMatchObject({ right: 640, top: 304 });
+    expect(onComment.mock.calls[1]![1](448)).toMatchObject({ right: 679, top: 309 });
+  });
+
   it("targets the row on first hover to the right of a chat table, even outside the message column", async ({ onTestFinished }) => {
     const { hoverNode } = await import("../lib/app-host");
     document.body.innerHTML = `

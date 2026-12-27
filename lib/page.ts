@@ -2,7 +2,7 @@
 // for the tab: page scripts share the DOM but cannot reach this code or
 // `bb.postMessage`, and only real clicks and keys count.
 import type { ExperimentalPluginBrowserPage } from "@get-bb/plugin-sdk/app";
-import { createAnnotator, type AnnotatorHost } from "./annotator";
+import { createAnnotator, type AnnotatorHost, type CommentAnchor } from "./annotator";
 import { createPageCard, pickArea, type PageCardHost } from "./page-card";
 import type { PageMessage, PageRequest } from "./schema";
 import type { Area, Image, Mark, ReplyButton, ShownImage, Target, Theme } from "./types";
@@ -85,7 +85,7 @@ function runInPage(
     },
     rootsOf: () => [document.body],
     onReply: (target, name) => post(target, { kind: "reply", name }),
-    onComment: (target) => openCard(target),
+    onComment: openCard,
     onRemove: (target) => post(target, { kind: "remove" }),
     onSideChat: (target) => post(target, { kind: "side-chat" }),
   });
@@ -97,10 +97,10 @@ function runInPage(
     preview: (image) => ask({ kind: "preview", image }),
   });
 
-  function openCard(target: Target) {
+  function openCard(target: Target, anchor: CommentAnchor) {
     const mark = marks.find(({ id }) => id === target.id);
     card.open({
-      anchor: () => [...target.range.getClientRects()].at(-1) ?? null,
+      anchor,
       text: mark?.comment ?? "",
       images: mark?.images ?? [],
       screenshot: null,

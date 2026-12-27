@@ -17,7 +17,7 @@ export type PageCardHost = {
 
 export type PageCardOptions = {
   /** Where the form goes: under this, or over it. */
-  anchor: () => { left: number; top: number; bottom: number } | null;
+  anchor: (width: number) => { left: number; top: number; bottom: number } | null;
   text: string;
   images: Image[];
   /** What the comment is about, when that is a part of the page: it cannot be removed. */
@@ -207,7 +207,7 @@ export function createPageCard({ layer, theme, imageIcon, maxImages, upload, pre
   });
 
   function place() {
-    const at = options?.anchor();
+    const at = options?.anchor(card.offsetWidth);
     if (!at) return;
     // Without the page's scrollbars, which are drawn over everything.
     const { clientWidth: right, clientHeight: bottom } = layer.host;

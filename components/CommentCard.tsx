@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
+import type { CommentAnchor } from "@/lib/annotator";
 import { IMAGE_ICON } from "@/lib/icons";
 import { imagesIn } from "@/lib/images";
 import { MAX_IMAGES } from "@/lib/schema";
@@ -24,11 +25,9 @@ const MARGIN = 8;
 const MIN_KEYBOARD_PX = 80;
 
 /** Keeps the card next to `anchor` (below it, or above when there is no room) while the page scrolls. */
-function useAnchoredPosition(anchor: () => DOMRect | null, enabled: boolean) {
+function useAnchoredPosition(anchor: CommentAnchor, enabled: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
-  const anchorRef = useRef(anchor);
-  anchorRef.current = anchor;
 
   useLayoutEffect(() => {
     if (!enabled) return;
@@ -40,8 +39,8 @@ function useAnchoredPosition(anchor: () => DOMRect | null, enabled: boolean) {
       const { width, height } = card.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const rect = anchorRef.current();
-      if (!rect || (rect.width === 0 && rect.height === 0)) {
+      const rect = anchor(width);
+      if (rect.width === 0 && rect.height === 0) {
         // Nothing to point at: sit above the composer, centered.
         setStyle({ left: Math.max(MARGIN, (vw - width) / 2), bottom: 160 });
         return;
@@ -68,7 +67,7 @@ function useAnchoredPosition(anchor: () => DOMRect | null, enabled: boolean) {
       window.removeEventListener("scroll", queue, true);
       window.removeEventListener("resize", queue);
     };
-  }, [enabled]);
+  }, [anchor, enabled]);
 
   return { ref, style };
 }
@@ -122,7 +121,7 @@ export function CommentCard({
   initialImages: Image[];
   /** The first image is what the comment is about, so it cannot be removed. */
   screenshot: boolean;
-  anchor: () => DOMRect | null;
+  anchor: CommentAnchor;
   onUpload: (file: File) => Promise<Image>;
   /** Settles when the comment is saved, which closes the card, or has failed to. */
   onSubmit: (body: string, images: Image[]) => Promise<void>;
