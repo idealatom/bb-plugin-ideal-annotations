@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-ideal-annotations",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "type": "module",
   "license": "MIT",
