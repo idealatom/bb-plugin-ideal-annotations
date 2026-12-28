@@ -2,7 +2,7 @@ Agents answer in lists, and you rarely agree with every item. Instead of retypin
 
 ## What it does
 
-- Hover a line, or select part of it, to get Agree, Disagree, Explain and Comment. In chats they join bb's own selection menu.
+- Hover a line, tap it on a phone, or select part of it, to get Agree, Disagree, Explain and Comment. In chats they join bb's own selection menu.
 - Marks the text you answered in the color of your reply.
 - Takes images in comments: paste, drop or attach them.
 - Sends a single comment right away, without going to the message box.

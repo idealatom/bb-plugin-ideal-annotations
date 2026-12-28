@@ -114,7 +114,7 @@ function regionKey({ source, container }: Place): string {
 }
 
 /** A chat table can be narrower than its wrapper. Follow the row through the empty space on its right. */
-export function hoverNode(node: Node, { clientX, clientY }: PointerEvent): Node {
+export function hoverNode(node: Node, { clientX, clientY }: MouseEvent): Node {
   if (!(node instanceof HTMLDivElement) || !node.closest(`${MARKDOWN}, [data-page-scroll-viewport]`)) return node;
   for (const table of node.querySelectorAll(`${ROW} ${MARKDOWN} table`)) {
     const box = table.getBoundingClientRect();

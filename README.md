@@ -6,7 +6,7 @@
 
 </div>
 
-Hover a line or select some text, then press a reply. It lands in the message box as a pill. Collect as many as you need, type or dictate the rest, and send it all as one message.
+Hover a line, tap it on a phone, or select some text, then press a reply. It lands in the message box as a pill. Collect as many as you need, type or dictate the rest, and send it all as one message.
 
 ![A bb thread. Two steps of the agent's answer are marked green, a table row violet and part of a sentence amber. The message box holds four matching pills and the words Start with 1 and 2 today](screenshots/chat.png)
 
@@ -55,20 +55,20 @@ Settings → Plugins → Ideal Annotations. Choose an icon, a name, a color and 
 
 ## Where it works
 
-| Where | Hover a line | Select text |
+| Where | Hover or tap a line | Select text |
 | --- | :---: | :---: |
 | Agent replies, side chats, split panes | ✓ | ✓ |
 | Markdown files in the side panel | ✓ | ✓ |
 | Source files, Raw view, Diff tab | | ✓ |
 | Pages in the Browser tab (bb Desktop) | | ✓ |
 
-On a phone there is nothing to hover: select text in a chat and use bb's menu.
+On a touch screen, tap a line to get the buttons. Tap another line to move them there, or tap anywhere else to put them away. A tap on marked text brings them up too: press the lit reply to take it back, or the comment button to edit the comment. To pick less than a line, select text in a chat and use bb's menu.
 
 ## Change your mind
 
 - Press another reply to replace the first one.
 - Saving a comment replaces the quick reply on the same passage. Cancel keeps the reply. To use a quick reply again, delete the comment first.
-- To take a quick reply back, click the marked text or the cross on its pill.
+- To take a quick reply back, click the marked text or the cross on its pill. On a touch screen, tap the marked text and press the lit reply.
 - A file icon marks a file or diff, and a globe marks a web page or screenshot. Hover a pill to see the source above the quote and reply, including the file path and available line numbers or the page title and address.
 - To see where it is from, click it, also in a message you already sent. bb goes to the message, file, diff or web page and marks the passage until your next click.
 - Undo in the message box brings a removed pill back.

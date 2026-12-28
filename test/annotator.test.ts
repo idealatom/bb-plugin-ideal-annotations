@@ -455,6 +455,106 @@ describe("the buttons", () => {
   });
 });
 
+describe("a tap", () => {
+  const bar = () => annotator.layer.querySelector<HTMLElement>(".bar")!;
+  const focused = () => [...(highlights.get("ideal-annotations-focus") ?? [])].map(String);
+  const send = (selector: string, type: string, pointerType = "touch") =>
+    document.querySelector(selector)!.dispatchEvent(
+      Object.assign(new MouseEvent(type, { bubbles: true, composed: true, clientX: 50, clientY: 10 }), { pointerType }),
+    );
+  const tap = (selector: string) => {
+    for (const type of ["pointerdown", "pointerup", "click"]) send(selector, type);
+    vi.runAllTimers();
+  };
+  /** What the buttons are for: nothing when they are hidden. */
+  const open = () => (bar().hidden ? null : focused());
+  const start = (html: string, overrides: Partial<AnnotatorHost> = {}) => {
+    vi.useFakeTimers();
+    document.body.innerHTML = html;
+    annotator = createAnnotator(host(overrides));
+    annotator.setReplies([{ name: "Agree", color: "green", icon: [] }]);
+  };
+
+  it("brings up the buttons for a line, moves them to another, and puts them away", () => {
+    start("<p id=a>Use <b id=w>Postgres</b></p><table><thead><tr><th id=h>Step</th></tr></thead><tbody><tr><td id=c>Migrate</td></tr></tbody></table>");
+    tap("#w");
+    expect(open()).toEqual(["Use Postgres"]);
+    tap("#c");
+    expect(open()).toEqual(["Migrate"]);
+    tap("#c");
+    expect([open(), focused()]).toEqual([null, []]);
+    tap("#a");
+    tap("#h");
+    expect([open(), focused()]).toEqual([null, []]);
+  });
+
+  it("gives a reply and puts the buttons away", () => {
+    const onReply = vi.fn();
+    start("<p id=a>Use Postgres</p>", { onReply });
+    tap("#a");
+    bar().querySelector("button")!.click();
+    expect(onReply.mock.calls[0]![0]).toMatchObject({ id: null, passage: { quote: "Use Postgres", occurrence: 0 } });
+    expect([open(), focused()]).toEqual([null, []]);
+  });
+
+  it("on marked text brings up the buttons instead of taking the reply back", () => {
+    const [onRemove, onReply] = [vi.fn(), vi.fn()];
+    start("<p id=a>Use Postgres</p>", { onRemove, onReply });
+    annotator.setMarks([{ ...mark("1", "Use Postgres", "green"), reply: "Agree" }]);
+    tap("#a");
+    expect(onRemove).not.toHaveBeenCalled();
+    const agree = bar().querySelector("button")!;
+    expect([open(), agree.getAttribute("aria-pressed")]).toEqual([["Use Postgres"], "true"]);
+    agree.click();
+    expect(onReply.mock.calls[0]![0]).toMatchObject({ id: "1" });
+  });
+
+  it("does nothing on a link or button except putting the buttons away", () => {
+    start("<p id=a>See <a id=link>the docs</a></p>");
+    tap("#link");
+    expect(open()).toBeNull();
+    tap("#a");
+    tap("#link");
+    expect(open()).toBeNull();
+  });
+
+  it("that drops a selection only does that", () => {
+    const region = { key: "doc", root: document.body, lines: true, hostMenu: true, sideChat: true };
+    start("<p id=a>Use Postgres</p><p id=b>Use Kafka</p>", { regionOf: () => region });
+    getSelection()!.selectAllChildren(document.querySelector("#a")!);
+    document.dispatchEvent(new Event("selectionchange"));
+    vi.runAllTimers();
+    send("#b", "pointerdown");
+    getSelection()!.removeAllRanges();
+    send("#b", "pointerup");
+    vi.runAllTimers();
+    send("#b", "click");
+    expect(open()).toBeNull();
+    tap("#b");
+    expect(open()).toEqual(["Use Kafka"]);
+  });
+
+  it("is not a scroll, which leaves the buttons as they are", () => {
+    start("<p id=a>Use Postgres</p><p id=b>Use Kafka</p>");
+    const scroll = (selector: string) => {
+      for (const type of ["pointerdown", "pointermove", "pointercancel"]) send(selector, type);
+      vi.runAllTimers();
+    };
+    scroll("#a");
+    expect(open()).toBeNull();
+    tap("#a");
+    scroll("#b");
+    expect(open()).toEqual(["Use Postgres"]);
+  });
+
+  it("is not a mouse click, which leaves an unmarked line alone", () => {
+    start("<p id=a>Use Postgres</p>");
+    for (const type of ["pointerdown", "pointerup", "click"]) send("#a", type, "mouse");
+    vi.runAllTimers();
+    expect(open()).toBeNull();
+  });
+});
+
 describe("marked text", () => {
   it("opens a comment on click, and takes back a quick reply", () => {
     render("<p id=a>Use Postgres</p>");

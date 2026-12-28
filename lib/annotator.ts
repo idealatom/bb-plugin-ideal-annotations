@@ -1,4 +1,4 @@
-// The annotator: buttons next to selected text and hovered lines, and colored
+// The annotator: buttons next to selected text and hovered or tapped lines, and colored
 // marks on the passages already annotated. Plain DOM, one implementation for
 // bb's own page (lib/app-host.ts) and for pages in Browser tabs (lib/page.ts).
 //
@@ -32,7 +32,7 @@ export type AnnotatorHost = {
   /** The annotatable region a node belongs to, if any. */
   regionOf(node: Node): Region | null;
   /** The text a hover belongs to when its hit area extends past the text itself. */
-  hoverNode?(node: Node, event: PointerEvent): Node;
+  hoverNode?(node: Node, event: MouseEvent): Node;
   /** The places on screen that show a region right now. */
   rootsOf(region: string): (Element | ShadowRoot)[];
   /** The buttons for selected text appeared or went away. */
@@ -52,6 +52,8 @@ export function createAnnotator(host: AnnotatorHost) {
   const hoveredName = (color: string) => `${markName(color)}-hovered`;
   const LAYER_TAG = "ideal-annotations-layer";
   const SKIPPED = `button, input, textarea, select, script, style, noscript, template, svg, [aria-hidden="true"], [data-gutter], ${LAYER_TAG}`;
+  /** A click on one of these has a meaning of its own. */
+  const CONTROLS = "a, button, input, textarea, select, summary, img, [role='button'], [contenteditable]";
   const BLOCKS = new Set(
     "ADDRESS ARTICLE ASIDE BLOCKQUOTE DD DETAILS DIV DL DT FIGCAPTION FIGURE FOOTER H1 H2 H3 H4 H5 H6 HEADER LI MAIN NAV OL P PRE SECTION SUMMARY TABLE TBODY TD TFOOT TH THEAD TR UL".split(" "),
   );
@@ -278,7 +280,8 @@ export function createAnnotator(host: AnnotatorHost) {
   function updateSheets() {
     const next = new Set<Document | ShadowRoot>();
     for (const group of roots.values()) for (const root of group) next.add(root.getRootNode() as Document | ShadowRoot);
-    if (held?.startContainer.isConnected) next.add(held.startContainer.getRootNode() as Document | ShadowRoot);
+    const focused = focusedRange();
+    if (focused?.startContainer.isConnected) next.add(focused.startContainer.getRootNode() as Document | ShadowRoot);
     for (const tree of trees) {
       if (!next.has(tree)) tree.adoptedStyleSheets = tree.adoptedStyleSheets.filter((other) => other !== sheet);
     }
@@ -474,9 +477,13 @@ export function createAnnotator(host: AnnotatorHost) {
     return mark && rangeOfMark(mark.id);
   }
 
-  function paintHeld() {
+  /** What an open comment, or the buttons after a tap, are for. */
+  const focusedRange = () => held ?? (tapped && target ? target.range : null);
+
+  function paintFocus() {
+    const range = focusedRange();
     updateSheets();
-    highlight(FOCUS, held ? [held] : []);
+    highlight(FOCUS, range ? [range] : []);
   }
 
   /** A hovered line needs its quote and occurrence only when a button is pressed. */
@@ -562,6 +569,8 @@ export function createAnnotator(host: AnnotatorHost) {
   let target: ButtonTarget | null = null;
   /** Text is selected, so hovering shows nothing. */
   let selected = false;
+  /** The buttons came up with a tap. No pointer shows which line they are for, so it is emphasized. */
+  let tapped = false;
   /**
    * Where the pointer met the target, from the start of its text: the buttons go there when the target is
    * selected or is part of a line. Null for a whole line, which has them on the right.
@@ -644,6 +653,8 @@ export function createAnnotator(host: AnnotatorHost) {
       selection()?.removeAllRanges();
       hide();
     }
+    // After a tap there is no pointer to leave the line and take the buttons away.
+    if (tapped) hide();
     use(acted, run);
   }
 
@@ -678,7 +689,7 @@ export function createAnnotator(host: AnnotatorHost) {
     place();
   }
 
-  function show(next: ButtonTarget, options: { selected: boolean; at: Point | null }) {
+  function show(next: ButtonTarget, options: { selected: boolean; tapped: boolean; at: Point | null }) {
     stay();
     if (!target && !roots.size) observer.observe(document.body, changes);
     target = next;
@@ -686,6 +697,7 @@ export function createAnnotator(host: AnnotatorHost) {
     const start = options.at && rectsOf(next.range)[0];
     near = options.at && start ? { x: options.at.x - start.left, y: options.at.y - start.top } : null;
     bar.hidden = false;
+    setTapped(options.tapped);
     if (selected) host.onSelectionBar?.(true);
     refresh();
   }
@@ -697,6 +709,19 @@ export function createAnnotator(host: AnnotatorHost) {
     target = null;
     selected = false;
     bar.hidden = true;
+    setTapped(false);
+  }
+
+  function setTapped(next: boolean) {
+    if (!next && !tapped) return;
+    tapped = next;
+    paintFocus();
+  }
+
+  /** The buttons for a line or mark under the pointer or finger. */
+  function showAt(next: ButtonTarget & { part: boolean }, point: Point, tapped: boolean) {
+    // Without lines, as on web pages, there is no column of text to be right of.
+    show(next, { selected: false, tapped, at: next.part || !next.region.lines ? point : null });
   }
 
   /** Cancels a pending `hide` or switch to another target. */
@@ -776,6 +801,10 @@ export function createAnnotator(host: AnnotatorHost) {
   let selectionTimer: ReturnType<typeof setTimeout> | undefined;
   let paintTimer: ReturnType<typeof setTimeout> | undefined;
   let pressed = false;
+  /** The last press was not made with a mouse, so no hover came before it. */
+  let touch = false;
+  /** The last press was made while text was selected, and a tap then only drops the selection. */
+  let dropsSelection = false;
   /** Where the user last pressed; a selection inside a shadow root is only readable from that root. */
   let lastTree: WeakRef<ShadowRoot> | undefined;
 
@@ -817,14 +846,15 @@ export function createAnnotator(host: AnnotatorHost) {
     if (next && selected && onTarget(next)) return;
     if (next && !next.region.hostMenu) {
       const end = rectsOf(next.range).at(-1);
-      show(next, { selected: true, at: at ?? (end ? { x: end.right, y: end.bottom } : null) });
+      show(next, { selected: true, tapped: false, at: at ?? (end ? { x: end.right, y: end.bottom } : null) });
     } else if (next || selected) {
       hide();
       selected = !!next;
     }
   }
 
-  function hoveredTarget(event: PointerEvent): (ButtonTarget & { part: boolean }) | null {
+  /** The mark or line under the pointer or finger. */
+  function pointedTarget(event: MouseEvent): (ButtonTarget & { part: boolean }) | null {
     const pointed = nodeAt(event);
     const node = host.hoverNode ? host.hoverNode(pointed, event) : pointed;
     const region = host.regionOf(node);
@@ -859,7 +889,7 @@ export function createAnnotator(host: AnnotatorHost) {
   function onPointerMove(event: PointerEvent) {
     if (pressed || selected || held) return setHovered(null);
     if (event.composedPath().includes(layer)) return stay();
-    const next = hoveredTarget(event);
+    const next = pointedTarget(event);
     setHovered(next?.id ?? null);
     const point = { x: event.clientX, y: event.clientY };
     if (next && onTarget(next)) {
@@ -869,8 +899,7 @@ export function createAnnotator(host: AnnotatorHost) {
     const leave = () => {
       if (!next) return hide();
       from = point;
-      // Without lines, as on web pages, there is no column of text to be right of.
-      show(next, { selected: false, at: next.part || !next.region.lines ? point : null });
+      showAt(next, point, false);
     };
     if (reaching(event)) {
       stay();
@@ -885,7 +914,10 @@ export function createAnnotator(host: AnnotatorHost) {
     const root = nodeAt(event).getRootNode();
     lastTree = root instanceof ShadowRoot ? new WeakRef(root) : undefined;
     pressed = true;
-    hide();
+    touch = event.pointerType !== "mouse";
+    dropsSelection = selected;
+    // A finger may be about to scroll: only a tap puts away the buttons that a tap brought up.
+    if (!tapped || !touch) hide();
   }
 
   function onPointerUp({ clientX, clientY }: PointerEvent) {
@@ -900,11 +932,20 @@ export function createAnnotator(host: AnnotatorHost) {
     selectionTimer = setTimeout(() => followSelection(), 200);
   }
 
+  /** A tap stands in for hovering: it brings up the buttons, and the next one there or elsewhere puts them away. */
+  function onTap(event: MouseEvent, onControl: boolean) {
+    const next = onControl || dropsSelection || held ? null : pointedTarget(event);
+    if (next && !onTarget(next)) showAt(next, { x: event.clientX, y: event.clientY }, true);
+    else hide();
+  }
+
   function onClick(event: MouseEvent) {
-    if (!accepts(event) || event.button !== 0 || painted.size === 0) return;
+    if (!accepts(event) || event.button !== 0) return;
     if (event.composedPath().includes(layer) || selection()?.isCollapsed === false) return;
     const node = nodeAt(event);
-    if (node instanceof Element && node.closest("a, button, input, textarea, select, [contenteditable]")) return;
+    const onControl = node instanceof Element && node.closest(CONTROLS) !== null;
+    if (touch) return onTap(event, onControl);
+    if (onControl || painted.size === 0) return;
     const region = host.regionOf(node);
     const hit = region && markAt(region.root, event.clientX, event.clientY);
     const mark = hit && marks.find(({ id }) => id === hit.id);
@@ -1000,7 +1041,7 @@ export function createAnnotator(host: AnnotatorHost) {
     hold(range: Range | null) {
       held = range;
       if (held) hide();
-      paintHeld();
+      paintFocus();
     },
     reveal,
     rangeOfMark,
