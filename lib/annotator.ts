@@ -280,8 +280,7 @@ export function createAnnotator(host: AnnotatorHost) {
   function updateSheets() {
     const next = new Set<Document | ShadowRoot>();
     for (const group of roots.values()) for (const root of group) next.add(root.getRootNode() as Document | ShadowRoot);
-    const focused = focusedRange();
-    if (focused?.startContainer.isConnected) next.add(focused.startContainer.getRootNode() as Document | ShadowRoot);
+    if (held?.startContainer.isConnected) next.add(held.startContainer.getRootNode() as Document | ShadowRoot);
     for (const tree of trees) {
       if (!next.has(tree)) tree.adoptedStyleSheets = tree.adoptedStyleSheets.filter((other) => other !== sheet);
     }
@@ -477,13 +476,9 @@ export function createAnnotator(host: AnnotatorHost) {
     return mark && rangeOfMark(mark.id);
   }
 
-  /** What an open comment, or the buttons after a tap, are for. */
-  const focusedRange = () => held ?? (tapped && target ? target.range : null);
-
-  function paintFocus() {
-    const range = focusedRange();
+  function paintHeld() {
     updateSheets();
-    highlight(FOCUS, range ? [range] : []);
+    highlight(FOCUS, held ? [held] : []);
   }
 
   /** A hovered line needs its quote and occurrence only when a button is pressed. */
@@ -569,7 +564,7 @@ export function createAnnotator(host: AnnotatorHost) {
   let target: ButtonTarget | null = null;
   /** Text is selected, so hovering shows nothing. */
   let selected = false;
-  /** The buttons came up with a tap. No pointer shows which line they are for, so it is emphasized. */
+  /** The buttons came up with a tap. */
   let tapped = false;
   /**
    * Where the pointer met the target, from the start of its text: the buttons go there when the target is
@@ -694,10 +689,10 @@ export function createAnnotator(host: AnnotatorHost) {
     if (!target && !roots.size) observer.observe(document.body, changes);
     target = next;
     selected = options.selected;
+    tapped = options.tapped;
     const start = options.at && rectsOf(next.range)[0];
     near = options.at && start ? { x: options.at.x - start.left, y: options.at.y - start.top } : null;
     bar.hidden = false;
-    setTapped(options.tapped);
     if (selected) host.onSelectionBar?.(true);
     refresh();
   }
@@ -708,14 +703,8 @@ export function createAnnotator(host: AnnotatorHost) {
     if (selected && target) host.onSelectionBar?.(false);
     target = null;
     selected = false;
+    tapped = false;
     bar.hidden = true;
-    setTapped(false);
-  }
-
-  function setTapped(next: boolean) {
-    if (!next && !tapped) return;
-    tapped = next;
-    paintFocus();
   }
 
   /** The buttons for a line or mark under the pointer or finger. */
@@ -1041,7 +1030,7 @@ export function createAnnotator(host: AnnotatorHost) {
     hold(range: Range | null) {
       held = range;
       if (held) hide();
-      paintFocus();
+      paintHeld();
     },
     reveal,
     rangeOfMark,
