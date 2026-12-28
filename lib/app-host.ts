@@ -58,7 +58,8 @@ export const regionFor = ({ key }: PluginComposerApi, region: string) => `${key}
 /** A region as it is stored: without the composer. */
 export const storedRegion = (region: string) => region.slice(region.indexOf("\n") + 1);
 
-type Place = { source: Source; container: Element };
+/** `block` counts the Markdown blocks of a tab: a plugin can show many, such as the messages of a chat. */
+type Place = { source: Source; container: Element; block?: number };
 
 function placeOf(node: Node): Place | null {
   const element = outerElement(node);
@@ -79,7 +80,12 @@ function placeOf(node: Node): Place | null {
   const panel = element.closest(SIDE_PANEL);
   const tab = panel && selectedTab(panel);
   if (panel && (tab?.detail.kind === "file" || tab?.detail.kind === "plugin")) {
-    return { source: { kind: "tab", title: tab.title }, container: panel };
+    const block = element.closest(MARKDOWN);
+    return {
+      source: { kind: "tab", title: tab.title },
+      container: panel,
+      block: block ? [...panel.querySelectorAll(MARKDOWN)].indexOf(block) : 0,
+    };
   }
   return null;
 }
@@ -96,12 +102,14 @@ const diffPath = (diff: Element) =>
   diff.querySelector(DIFF_PATH)?.getAttribute("aria-label")!.slice(DIFF_PATH_LABEL.length);
 
 /** The tree that holds a container's text: source and diffs are drawn in a shadow root. */
-function textRoot(container: Element): Element | ShadowRoot {
+function textRoot(container: Element, block = 0): Element | ShadowRoot | null {
   if (container.matches(ROW)) return container;
-  return container.querySelector(MARKDOWN) ?? container.querySelector(CODE)?.shadowRoot ?? container;
+  const blocks = container.querySelectorAll(MARKDOWN);
+  if (block > 0) return blocks[block] ?? null;
+  return blocks[0] ?? container.querySelector(CODE)?.shadowRoot ?? container;
 }
 
-function regionKey({ source, container }: Place): string {
+function regionKey({ source, container, block }: Place): string {
   switch (source.kind) {
     case "message":
       return `message ${container.getAttribute("data-timeline-row-id")}`;
@@ -109,7 +117,7 @@ function regionKey({ source, container }: Place): string {
     case "diff":
       return `${source.kind} ${source.path}`;
     default:
-      return `tab ${(source as Extract<Source, { kind: "tab" }>).title}`;
+      return `tab${block ? `:${block}` : ""} ${(source as Extract<Source, { kind: "tab" }>).title}`;
   }
 }
 
@@ -131,8 +139,8 @@ export function hoverNode(node: Node, { clientX, clientY }: MouseEvent): Node {
 export function regionOf(node: Node): Region | null {
   const place = placeOf(node);
   if (!place) return null;
-  const root = textRoot(place.container);
-  if (!root.contains(node)) return null;
+  const root = textRoot(place.container, place.block);
+  if (!root?.contains(node)) return null;
   const surface = surfaceOf(node);
   if (!surface) return null;
   return {
@@ -147,8 +155,9 @@ export function regionOf(node: Node): Region | null {
 /** A region without a composer is looked for everywhere. */
 export function rootsOf(region: string): (Element | ShadowRoot)[] {
   const stored = storedRegion(region);
-  const [kind] = stored.split(" ", 1);
-  const name = stored.slice(kind!.length + 1);
+  const [address] = stored.split(" ", 1);
+  const [kind, block] = address!.split(":");
+  const name = stored.slice(address!.length + 1);
   const all = (selector: string) => [...document.querySelectorAll(selector)];
   const containers = {
     message: () => all(`[data-timeline-row-id="${CSS.escape(name)}"]`),
@@ -163,7 +172,7 @@ export function rootsOf(region: string): (Element | ShadowRoot)[] {
     const surface = surfaceOf(container);
     return region === stored || (surface && regionFor(surface.composer, stored) === region);
   });
-  return [...new Set(own.map(textRoot))];
+  return [...new Set(own.flatMap((container) => textRoot(container, Number(block ?? 0)) ?? []))];
 }
 
 /** Unfolds a file in the diff on screen, or scrolls on to look for it: bb renders only the files around the screen. */

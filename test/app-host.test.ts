@@ -13,9 +13,9 @@ afterEach(() => {
   for (const undo of cleanup.splice(0)) undo();
 });
 /** A composer whose marker is the element with this id. */
-function composer(key: string) {
+function composer(key: string, tab?: string) {
   const composer = { key, scope: { kind: "thread", threadId: key } } as Surface["composer"];
-  const tabs = { open: true, selectedKey: null, tabs: [] };
+  const tabs = { open: true, selectedKey: tab ?? null, tabs: tab ? [{ key: tab, title: tab, detail: { kind: "plugin" } }] : [] } as unknown as Surface["tabs"];
   cleanup.push(registerSurface({ marker: document.getElementById(key)!, composer, panel: {} as Surface["panel"], navigate: {} as Surface["navigate"], tabs }));
   return composer;
 }
@@ -70,4 +70,23 @@ it("does not give a file to the side chat next to it", () => {
   composer("thread");
   expect(surfaceOf(document.getElementById("text")!)!.composer.key).toBe("thread");
   expect(surfaceOf(document.getElementById("reply")!)!.composer.key).toBe("side");
+});
+
+it("tells the texts of a plugin's tab apart, even the same ones", () => {
+  const message = (id: string) => `<div data-markdown-preview><p id="${id}">Yes</p></div>`;
+  document.body.innerHTML = `
+    <main><i id="thread"></i></main>
+    <aside data-panel-id="thread-detail-secondary-panel"><p id="title">Lunch</p>${message("first")}${message("second")}</aside>`;
+  const thread = composer("thread", "Buzz");
+  const [first, second] = ["first", "second"].map((id) => regionOf(document.getElementById(id)!)!);
+  // The first one keeps the address it had when it was the only one.
+  expect(first!.key).toBe(regionFor(thread, "tab Buzz"));
+  expect(second!.key).not.toBe(first!.key);
+  for (const [id, region] of [["first", first!], ["second", second!]] as const) {
+    expect(region.lines).toBe(true);
+    expect(rootsOf(region.key)).toEqual([document.getElementById(id)!.parentElement]);
+  }
+  expect(regionOf(document.getElementById("title")!)).toBeNull();
+  document.getElementById("second")!.parentElement!.remove();
+  expect(rootsOf(second!.key)).toEqual([]);
 });
