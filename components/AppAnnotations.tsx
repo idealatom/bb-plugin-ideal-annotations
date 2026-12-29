@@ -5,7 +5,7 @@ import { hoverNode, regionFor, regionOf, rootsOf, sourceOf, storedRegion, surfac
 import { attachedIds } from "@/lib/draft";
 import { COMMENT_ICON, SIDE_CHAT_ICON } from "@/lib/icons";
 import { releaseImages, useImages } from "@/lib/images";
-import { useOrigin } from "@/lib/origin";
+import { originMark, useOrigin } from "@/lib/origin";
 import { isOnCross, stylePills } from "@/lib/pills";
 import { buttonOf, COLORS, COMMENT_COLOR } from "@/lib/replies";
 import { hasComment, MAX_QUOTE, MENTION_PROVIDER, type Annotation } from "@/lib/schema";
@@ -59,7 +59,8 @@ export function AppAnnotations() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [hovered, setHovered] = useState<{ id: string; pill: Element } | null>(null);
   const attached = useAnnotations([...new Set(composers.flatMap(attachedIds))]);
-  const [preview] = useAnnotations(hovered ? [hovered.id] : []);
+  const [found] = useAnnotations(hovered ? [hovered.id] : []);
+  const preview = editing ? undefined : found;
   useSync();
 
   /** The composer a pill is in. The editor of a queued message has no marker of its own to find it by. */
@@ -214,6 +215,10 @@ export function AppAnnotations() {
 
   useEffect(() => annotator.current?.setReplies((replies ?? []).map(buttonOf)), [replies]);
   useEffect(() => annotator.current?.setMarks(marks), [marks]);
+  // The passage lights up along with the tooltip, where it is on screen: nothing opens or scrolls.
+  useEffect(() => {
+    annotator.current?.point(hovered && preview ? originMark(surfaceOf(hovered.pill), preview) : null);
+  }, [hovered, preview]);
   /** The composers whose user knows that images could not be copied: every change of the draft tries again. */
   const told = useRef(new Set<string>());
   useEffect(() => {
@@ -266,7 +271,7 @@ export function AppAnnotations() {
           }}
         />
       )}
-      {hovered && preview && !editing && <PillTooltip annotation={preview} pill={hovered.pill} />}
+      {hovered && preview && <PillTooltip annotation={preview} pill={hovered.pill} />}
     </>
   );
 }

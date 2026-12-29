@@ -69,7 +69,7 @@ On a touch screen, tap a line to get the buttons. Tap another line to move them 
 - Press another reply to replace the first one.
 - Saving a comment replaces the quick reply on the same passage. Cancel keeps the reply. To use a quick reply again, delete the comment first.
 - To take a quick reply back, click the marked text or the cross on its pill. On a touch screen, tap the marked text and press the lit reply.
-- A file icon marks a file or diff, and a globe marks a web page or screenshot. Hover a pill to see the source above the quote and reply, including the file path and available line numbers or the page title and address.
+- A file icon marks a file or diff, and a globe marks a web page or screenshot. Hover a pill to see the source above the quote and reply, including the file path and available line numbers or the page title and address. The passage lights up in its color at the same time if it is on screen in bb's own window; nothing scrolls.
 - To see where it is from, click it, also in a message you already sent. bb goes to the message, file, diff or web page and marks the passage until your next click.
 - Undo in the message box brings a removed pill back.
 

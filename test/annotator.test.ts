@@ -596,6 +596,25 @@ describe("marked text", () => {
     expect(highlights.has("ideal-annotations-green")).toBe(false);
   });
 
+  it("lights up while its pill is under the pointer, and leaves what a click has shown", () => {
+    render("<p id=a>Use Postgres for the queue</p><p id=b>Skip Kafka</p>");
+    const strong = () => [...(highlights.get("ideal-annotations-green-hovered") ?? [])].map(String);
+    annotator.setMarks([mark("1", "Postgres", "green")]);
+    expect([marked(), strong()]).toEqual([["a"], []]);
+    annotator.point(mark("1", "Postgres", "green"));
+    expect([marked(), strong()]).toEqual([["a"], ["Postgres"]]);
+    // From a message already sent.
+    annotator.point(mark("sent", "Kafka", "green"));
+    expect([marked(), strong()]).toEqual([["a", "b"], ["Kafka"]]);
+    annotator.point(null);
+    expect([marked(), strong()]).toEqual([["a"], []]);
+    annotator.reveal(mark("sent", "Kafka", "green"));
+    annotator.point(mark("sent", "Kafka", "green"));
+    expect(strong()).toEqual(["Kafka"]);
+    annotator.point(null);
+    expect([marked(), strong()]).toEqual([["a", "b"], ["Kafka"]]);
+  });
+
   it("is found by its line in a source file, of which bb renders only a part", () => {
     const rows = (...numbers: number[]) => numbers.map((number) => `<div data-line="${number}">${number % 10 ? "x" : "return user ?? find(user)"}</div>`).join("");
     const secondUser = { ...mark("1", "user", "green"), occurrence: 7, line: { number: 510, before: "return user ?? find(" } };

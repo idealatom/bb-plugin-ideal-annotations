@@ -300,7 +300,9 @@ export function createAnnotator(host: AnnotatorHost) {
   let hovered: string | null = null;
   /** The annotation the user asked to see, until the next press. It need not be an attached one. */
   let shown: Mark | null = null;
-  const isLit = (id: string) => id === hovered || id === shown?.id;
+  /** The annotation whose pill is under the pointer. It need not be an attached one either. */
+  let pointed: Mark | null = null;
+  const isLit = (id: string) => id === hovered || id === shown?.id || id === pointed?.id;
   const painted = new Map<string, Range[]>();
   let strips: Strip[] = [];
   const lines = new Set<HTMLElement>();
@@ -340,7 +342,8 @@ export function createAnnotator(host: AnnotatorHost) {
     painted.clear();
     strips = [];
     const byRegion = new Map<string, Mark[]>();
-    const all = shown ? [...marks.filter(({ id }) => id !== shown!.id), shown] : marks;
+    const extra = new Map([pointed, shown].flatMap((mark) => (mark ? [[mark.id, mark] as const] : [])));
+    const all = [...marks.filter(({ id }) => !extra.has(id)), ...extra.values()];
     for (const mark of all) byRegion.set(mark.region, [...(byRegion.get(mark.region) ?? []), mark]);
     const words = new Map<string, Range[]>();
     for (const [region, group] of byRegion) {
@@ -474,6 +477,13 @@ export function createAnnotator(host: AnnotatorHost) {
     shown = mark;
     paint();
     return mark && rangeOfMark(mark.id);
+  }
+
+  /** Marks an annotation the same way for as long as its pill is under the pointer. */
+  function point(mark: Mark | null) {
+    if (!mark && !pointed) return;
+    pointed = mark;
+    paint();
   }
 
   function paintHeld() {
@@ -1033,6 +1043,7 @@ export function createAnnotator(host: AnnotatorHost) {
       paintHeld();
     },
     reveal,
+    point,
     rangeOfMark,
     dispose() {
       stop.abort();

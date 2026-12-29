@@ -8,6 +8,7 @@ import { pages, showExpression } from "./page";
 import { SIDE_CHAT, type Annotation } from "./schema";
 import { threadOf } from "./side-chat";
 import { markOf } from "./store";
+import type { Mark } from "./types";
 
 const LOOK_STEP = 150;
 /** Long threads and web pages take a while to load. */
@@ -15,6 +16,12 @@ const LOOK_FOR = 10_000;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const showsPage = ({ detail }: ExperimentalPanelTab, url: string) => detail.kind === "browser" && detail.url.split("#")[0] === url;
+
+/** What to mark for an annotation. A message is only in one place; anything else opens next to this composer, which an archived thread lacks. */
+export const originMark = (surface: Surface | null, annotation: Annotation): Mark => ({
+  ...markOf(annotation),
+  region: annotation.source.kind === "message" || !surface ? annotation.region : regionFor(surface.composer, annotation.region),
+});
 
 export function useOrigin() {
   const sdk = useSdk();
@@ -109,9 +116,7 @@ export function useOrigin() {
           }
           return null;
         }
-        // A message is only in one place; anything else opens next to this composer.
-        const region = source.kind === "message" ? annotation.region : regionFor(surface.composer, annotation.region);
-        const mark = { ...markOf(annotation), region };
+        const mark = originMark(surface, annotation);
         const look = () => {
           const range = annotator.reveal(mark);
           return range && range.getClientRects().length > 0 ? range : null;
